@@ -200,7 +200,8 @@ func Inspect(path, name string, files map[string]string, now time.Time) (*Candid
 		}
 		var choices []string
 		for _, x := range entries {
-			if !x.IsDir() && (strings.EqualFold(filepath.Ext(x.Name()), ".yaml") || strings.EqualFold(filepath.Ext(x.Name()), ".yml")) {
+			// Hidden files include the "._config.yaml" companions macOS writes to other volumes.
+			if !x.IsDir() && !strings.HasPrefix(x.Name(), ".") && (strings.EqualFold(filepath.Ext(x.Name()), ".yaml") || strings.EqualFold(filepath.Ext(x.Name()), ".yml")) {
 				choices = append(choices, filepath.Join(path, x.Name()))
 			}
 		}
@@ -238,6 +239,11 @@ func Inspect(path, name string, files map[string]string, now time.Time) (*Candid
 			value = filepath.Join(filepath.Dir(path), value)
 		}
 		data, e := readPrivateInput(value)
+		if errors.Is(e, os.ErrNotExist) && files[role] == "" {
+			// Distributed configurations often name the server's path, such as
+			// /etc/nebula/ca.crt: accept the file of that exact name beside them (#129).
+			data, e = readPrivateInput(filepath.Join(filepath.Dir(path), filepath.Base(value)))
+		}
 		if e != nil {
 			return nil, problem("missing_file", "找不到或无法读取凭据文件，请补选对应文件。", "pki."+role)
 		}
