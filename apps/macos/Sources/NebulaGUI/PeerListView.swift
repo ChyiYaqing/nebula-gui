@@ -71,16 +71,15 @@ struct PeerListView: View {
     /// Latest value and a five-minute sparkline; the chevron opens the detailed chart.
     private func latencyCell(_ address: String) -> some View {
         let points = latency.points(for: address)
-        let latest = points.last
-        let grade = LatencyGrade.of(latest?.ms ?? nil)
+        let reading = latency.reading(for: address)
         let open = expanded.contains(address)
         return Button {
             if open { expanded.remove(address) } else { expanded.insert(address) }
         } label: {
             HStack(spacing: 8) {
-                Text(latest.map { latencyText($0.ms) } ?? "采样中")
+                Text(reading.text)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(latest == nil ? Color.secondary : grade.color)
+                    .foregroundStyle(reading.color ?? Color.secondary)
                     .frame(width: 58, alignment: .trailing)
                 LatencySparkline(points: points, color: lineGrade(points).color).frame(width: 120, height: 26)
                 Image(systemName: open ? "chevron.up" : "chevron.down").foregroundStyle(.secondary).frame(width: 12)
@@ -88,6 +87,6 @@ struct PeerListView: View {
         }
         .buttonStyle(PressStyle())
         .help(open ? "收起延迟详情" : "查看延迟详情")
-        .accessibilityLabel("\(address) 延迟 \(latest.map { latencyText($0.ms) } ?? "采样中")，\(open ? "收起" : "展开")详情")
+        .accessibilityLabel("\(address) 延迟 \(reading.text)，\(open ? "收起" : "展开")详情")
     }
 }

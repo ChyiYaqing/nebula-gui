@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"sort"
@@ -71,7 +72,23 @@ func (s *Service) status() Status {
 	if s.failure != nil {
 		state = "failed"
 	}
-	return Status{State: state, ProfileID: s.active, Error: s.failure, Peers: sortedPeers(s.engine.Peers()), StartedAt: s.startedAt, ObservedAt: time.Now().UTC()}
+	return Status{State: state, ProfileID: s.active, Error: s.failure, Peers: sortedPeers(uniquePeers(s.engine.Peers())), StartedAt: s.startedAt, ObservedAt: time.Now().UTC()}
+}
+
+// uniquePeers drops repeated records: the kernel lists a host once per overlay
+// address, each time with all of its addresses (#119). Established and pending
+// records of one host stay separate. Done here so an installed helper needs no upgrade.
+func uniquePeers(peers []Peer) []Peer {
+	seen := map[string]bool{}
+	unique := make([]Peer, 0, len(peers))
+	for _, p := range peers {
+		key := fmt.Sprintf("%t %q %q", p.Pending, p.Name, p.Addresses)
+		if !seen[key] {
+			seen[key] = true
+			unique = append(unique, p)
+		}
+	}
+	return unique
 }
 
 // sortedPeers gives a stable order: the kernel lists hosts by Go map iteration,

@@ -18,6 +18,17 @@ func latencyText(_ ms: Double?) -> String {
     return ms < 10 ? String(format: "%.1f ms", ms) : String(format: "%.0f ms", ms)
 }
 
+extension LatencyReading {
+    var text: String {
+        switch self { case .pending: return "采样中"; case .unavailable: return "不可用"; case .measured(let point): return latencyText(point.ms) }
+    }
+    /// nil while there is no current measurement to grade.
+    var color: Color? {
+        if case .measured(let point) = self { return LatencyGrade.of(point.ms).color }
+        return nil
+    }
+}
+
 /// Fixed 60-slot timeline, newest at the right edge. Replies form the line with a
 /// gradient fill; a missing reply breaks the line and marks the baseline.
 struct LatencySparkline: View {
@@ -54,7 +65,7 @@ struct LatencySparkline: View {
                 ForEach(points.indices.filter { points[$0].ms == nil }, id: \.self) { i in
                     Circle().fill(Color.secondary.opacity(0.6)).frame(width: 3, height: 3).position(x: x(i), y: size.height - 1.5)
                 }
-                if showsScale {
+                if showsScale && !runs.isEmpty { // Without a reply there is no value to scale to.
                     Text(latencyText(top)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                 }
                 if interactive, let i = hover, points.indices.contains(i) {
@@ -146,6 +157,9 @@ struct LatencySummaryCard: View {
             }
             if addresses.isEmpty {
                 Text("当前没有活动隧道，暂无可监测的节点。待握手的节点不会被探测，以免触发握手。").foregroundStyle(.secondary)
+            } else if total == 0 && summary.unavailable > 0 {
+                Text("暂时无法探测这些地址：它们不在本机证书的网段内，或系统未能发出 ICMP 探测。这不代表节点离线。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if total == 0 {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在采样…").foregroundStyle(.secondary) }
             } else {
@@ -175,6 +189,7 @@ struct LatencySummaryCard: View {
                             Text("\(grade.title) \(summary.grades[grade] ?? 0)")
                         }.accessibilityElement(children: .combine)
                     }
+                    if summary.unavailable > 0 { Text("无法探测 \(summary.unavailable)") }
                     Spacer()
                 }.foregroundStyle(.secondary)
                 Text("良好 <50 ms，一般 <150 ms，较慢 ≥150 ms。只描述 ICMP 回复，不代表节点在线或离线。")

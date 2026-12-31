@@ -244,6 +244,7 @@ type fakeEngine struct {
 	starts, stops int
 	alive         bool
 	fail          bool
+	peers         []Peer
 }
 
 func (e *fakeEngine) Start([]byte) error {
@@ -256,7 +257,7 @@ func (e *fakeEngine) Start([]byte) error {
 }
 func (e *fakeEngine) Stop()         { e.stops++; e.alive = false }
 func (e *fakeEngine) Alive() bool   { return e.alive }
-func (e *fakeEngine) Peers() []Peer { return []Peer{} }
+func (e *fakeEngine) Peers() []Peer { return append([]Peer{}, e.peers...) }
 func request(s *Service, method, id string) Response {
 	return s.Handle(Request{Version: 1, ID: "test", Method: method, ProfileID: id})
 }

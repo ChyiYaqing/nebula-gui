@@ -3,7 +3,7 @@ import Foundation
 /// One `sample` round from the backend: one ICMP echo per active peer address.
 public struct LatencySample: Decodable, Sendable, Equatable {
     public let address: String
-    /// reply, timeout (no ICMP reply), unavailable (could not send), unmeasured (round limit).
+    /// reply, timeout (no ICMP reply), unavailable (cannot be probed), unmeasured (round limit).
     public let status: String
     public let latencyMS: Double?
     public init(address: String, status: String, latencyMS: Double?) {
@@ -54,27 +54,37 @@ public struct LatencyStats: Sendable, Equatable {
     public var lossPercent: Int? { samples > 0 ? Int((Double(samples - replies) / Double(samples) * 100).rounded()) : nil }
 }
 
+/// What the latest round says about one address.
+public enum LatencyReading: Sendable, Equatable {
+    case pending // No round has covered it yet.
+    case unavailable // The latest round could not probe it; earlier points say nothing about now (#119).
+    case measured(LatencyPoint)
+}
+
 /// In-memory history of one connection session; never persisted or exported.
 public struct LatencyHistory: Sendable, Equatable {
     public static let capacity = 60
     public private(set) var session: String?
     public private(set) var series: [String: [LatencyPoint]] = [:]
+    private var unavailable: Set<String> = []
     public init() {}
 
     public var isEmpty: Bool { series.isEmpty }
-    public mutating func reset() { session = nil; series = [:] }
+    public mutating func reset() { session = nil; series = [:]; unavailable = [] }
 
     /// A round from another session (reconnect, network switch) starts a new history.
     public mutating func record(_ round: LatencyRound, session: String) {
-        if session != self.session { self.session = session; series = [:] }
+        if session != self.session { reset(); self.session = session }
         let at = fractionalTime.date(from: round.observedAt) ?? plainTime.date(from: round.observedAt)
         for sample in round.samples {
             let point: LatencyPoint
             switch sample.status {
             case "reply": point = LatencyPoint(ms: sample.latencyMS, at: at)
             case "timeout": point = LatencyPoint(ms: nil, at: at)
+            case "unavailable": unavailable.insert(sample.address); continue // Not a lost reply.
             default: continue
             }
+            unavailable.remove(sample.address)
             var points = series[sample.address, default: []]
             points.append(point)
             if points.count > Self.capacity { points.removeFirst(points.count - Self.capacity) }
@@ -83,7 +93,10 @@ public struct LatencyHistory: Sendable, Equatable {
     }
 
     public func points(for address: String) -> [LatencyPoint] { series[address] ?? [] }
-    public func latest(for address: String) -> LatencyPoint? { series[address]?.last }
+    public func reading(for address: String) -> LatencyReading {
+        if unavailable.contains(address) { return .unavailable }
+        return series[address]?.last.map(LatencyReading.measured) ?? .pending
+    }
 
     public func stats(for address: String) -> LatencyStats {
         let points = points(for: address)
@@ -97,12 +110,15 @@ public struct LatencyHistory: Sendable, Equatable {
             maximum: replies.max(), jitter: jitter)
     }
 
-    /// Latest point per address, graded; the median of the latest replies is the headline.
-    public func summary(addresses: [String]) -> (median: Double?, grades: [LatencyGrade: Int]) {
+    /// Latest reading per address, graded; the median of the latest replies is the headline.
+    public func summary(addresses: [String]) -> (median: Double?, grades: [LatencyGrade: Int], unavailable: Int) {
         var grades: [LatencyGrade: Int] = [:]
         var replies: [Double] = []
+        var unavailable = 0
         for address in addresses {
-            guard let point = latest(for: address) else { continue }
+            let reading = reading(for: address)
+            if reading == .unavailable { unavailable += 1 }
+            guard case .measured(let point) = reading else { continue }
             grades[LatencyGrade.of(point.ms), default: 0] += 1
             if let ms = point.ms { replies.append(ms) }
         }
@@ -110,7 +126,7 @@ public struct LatencyHistory: Sendable, Equatable {
         let median: Double? = replies.isEmpty ? nil
             : replies.count % 2 == 1 ? replies[replies.count / 2]
             : (replies[replies.count / 2 - 1] + replies[replies.count / 2]) / 2
-        return (median, grades)
+        return (median, grades, unavailable)
     }
 }
 
