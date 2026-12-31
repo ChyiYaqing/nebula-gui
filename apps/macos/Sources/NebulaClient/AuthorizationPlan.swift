@@ -39,7 +39,9 @@ public struct AuthorizationPlan: Sendable {
     # loss (#118) is recognised: the system has restarted since, or the holder is gone.
     lock=/Library/PrivilegedHelperTools/net.nebula.gui/.install.lock
     legacy_lock=/Library/PrivilegedHelperTools/net.nebula.gui/.install-lock
-    boot=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/awk '{print $4}' | /usr/bin/tr -d ,)
+    # Not kern.boottime: a clock correction moves it and would make a live lock look stale.
+    boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid)
+    [ -n "$boot" ] || exit 79
     lock_is_stale() {
       [ -f "$lock" ] && [ ! -L "$lock" ] || return 1
       holder=''; started=''

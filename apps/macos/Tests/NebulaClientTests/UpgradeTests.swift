@@ -98,16 +98,14 @@ final class UpgradeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: installed.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: plist.path))
     }
-    /// Mirrors macOS 13 launchctl: `bootout --wait` is a usage error (64), the
-    /// failure seen on a real 13.7.8 upgrade. No system job is ever called.
     /// #118: a lock left by a killed transaction or a power loss must not block the GUI forever,
     /// while a transaction that is still running keeps its lock.
     func testLeftoverLockIsReclaimedButLiveHolderIsRespected() throws {
         let sysctl = Process(); let output = Pipe()
-        sysctl.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl"); sysctl.arguments = ["-n", "kern.boottime"]
+        sysctl.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl"); sysctl.arguments = ["-n", "kern.bootsessionuuid"]
         sysctl.standardOutput = output; try sysctl.run(); sysctl.waitUntilExit()
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let boot = try XCTUnwrap(text.split(separator: " ").dropFirst(3).first?.dropLast())
+        let boot = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertNotNil(UUID(uuidString: boot))
         // A process that has exited: its pid is not running (reuse within this test is not expected).
         let gone = Process(); gone.executableURL = URL(fileURLWithPath: "/usr/bin/true"); try gone.run(); gone.waitUntilExit()
         let old = Date(timeIntervalSinceNow: -3600)
@@ -158,6 +156,8 @@ final class UpgradeTests: XCTestCase {
             }
         }
     }
+    /// Mirrors macOS 13 launchctl: `bootout --wait` is a usage error (64), the
+    /// failure seen on a real 13.7.8 upgrade. No system job is ever called.
     private func writeLaunchctl(to url: URL) throws {
         try writeExecutable(#"""
         #!/usr/bin/python3
