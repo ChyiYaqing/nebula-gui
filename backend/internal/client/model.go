@@ -25,6 +25,8 @@ type Profile struct {
 	ImportedAt  time.Time `json:"importedAt"`
 	Version     string    `json:"version"`
 	Digest      string    `json:"digest"`
+	// Damaged explains why List could not read this managed profile; never stored.
+	Damaged *Problem `json:"damaged,omitempty"`
 }
 type Candidate struct {
 	Profile Profile `json:"profile"`

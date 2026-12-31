@@ -231,12 +231,12 @@ struct MenuContent: View {
                             Text(item.name).lineLimit(1).truncationMode(.middle)
                             if current { Text("当前").font(.system(size: 11)).foregroundStyle(Palette.accent) }
                             Spacer(minLength: 6)
-                            Text(item.networks.first ?? "").font(.system(size: 11, design: .monospaced)).foregroundStyle(Paper.muted).lineLimit(1)
+                            Text(item.damaged != nil ? "无法读取" : item.networks.first ?? "").font(.system(size: 11, design: .monospaced)).foregroundStyle(Paper.muted).lineLimit(1)
                         }.font(.system(size: 13)).foregroundStyle(Paper.ink).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     }
                     .buttonStyle(PressStyle())
-                    .disabled(model.busy || current)
-                    .accessibilityLabel(current ? "\(item.name)，当前网络" : "切换到 \(item.name)")
+                    .disabled(model.busy || current || item.damaged != nil)
+                    .accessibilityLabel(current ? "\(item.name)，当前网络" : item.damaged != nil ? "\(item.name)，配置无法读取" : "切换到 \(item.name)")
                 }
             }
         }

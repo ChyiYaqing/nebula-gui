@@ -81,6 +81,8 @@ struct MainView: View {
                         AuthorizationStatusView(model: model)
                     }
                     switch item {
+                    case .overview where profile.damaged != nil, .nodes where profile.damaged != nil:
+                        DamagedNetworkView(model: model, profile: profile)
                     case .overview: NetworkOverview(model: model, profile: profile)
                     case .nodes: NetworkNodes(model: model, profile: profile)
                     case .configuration: NetworkConfiguration(model: model, profile: profile)
@@ -104,12 +106,13 @@ struct MainView: View {
                     ForEach(model.profiles) { profile in
                         Button { model.selectedID = profile.id } label: {
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: model.status.isStarted && model.status.profileID == profile.id ? "checkmark.circle.fill" : "circle.dotted")
+                                Image(systemName: model.status.isStarted && model.status.profileID == profile.id ? "checkmark.circle.fill"
+                                    : profile.damaged != nil ? "exclamationmark.triangle" : "circle.dotted")
                                     .foregroundStyle(model.status.isStarted && model.status.profileID == profile.id ? Palette.accent : .secondary)
                                     .font(.system(size: 12)).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(profile.name).font(.system(size: 13, weight: .medium)).lineLimit(2)
-                                    Text(profile.networks.first ?? "未提供地址").font(.system(size: 11, design: .monospaced))
+                                    Text(profile.damaged != nil ? "配置无法读取" : profile.networks.first ?? "未提供地址").font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer(minLength: 0)
@@ -137,7 +140,7 @@ struct MainView: View {
                 }
                 Spacer(minLength: 8)
                 if model.connectionBusy { ProgressView().controlSize(.small).accessibilityLabel("正在处理连接") }
-                if model.selected != nil {
+                if let selected = model.selected, selected.damaged == nil || model.isCurrentStarted {
                     NetworkActionButton(title: model.connectionActionTitle,
                         symbol: !model.authorization.available ? "lock.open" : model.status.isStarted ? "arrow.triangle.swap" : "power",
                         disconnecting: model.isCurrentStarted) { Task { await model.connectSelected() } }

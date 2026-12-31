@@ -100,24 +100,7 @@ struct NetworkConfiguration: View {
     private var locked: Bool { model.busy || model.status.profileID == profile.id }
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    SectionTitle(title: "网络身份", symbol: "person.crop.rectangle")
-                    Spacer()
-                    Button { model.chooseRename() } label: {
-                        Label("重命名", systemImage: "pencil").frame(minHeight: 40)
-                    }.disabled(model.busy).accessibilityLabel("重命名网络")
-                }
-                LabeledContent("网络名称", value: profile.name)
-                LabeledContent("设备名称", value: profile.device)
-                LabeledContent("网络地址", value: profile.networks.joined(separator: ", "))
-                LabeledContent("有效期至", value: profile.expiration?.formatted(date: .abbreviated, time: .shortened) ?? profile.expiresAt)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("证书指纹").foregroundStyle(.secondary)
-                    Text(profile.fingerprint).font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }
-            }.font(.caption).nebulaSurface()
+            if profile.damaged != nil { DamagedNetworkView(model: model, profile: profile) } else { identity }
             StartupSettings(model: model)
             Divider()
             SoftwareUpdateSettings(model: model)
@@ -125,18 +108,60 @@ struct NetworkConfiguration: View {
             CertificateNotificationSettings(model: model)
             Divider()
             AuthorizationStatusView(model: model)
-            VStack(alignment: .leading, spacing: 12) {
-                SectionTitle(title: "配置维护", symbol: "doc.badge.gearshape")
-                Text(locked ? "请先断开此网络，再更新、恢复或移除配置。" : "更新保留上一版供恢复，原始分发文件保持不变。")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button("更新配置") { model.chooseImport(replacing: profile.id) }
-                    Button("恢复上一版") { Task { await model.rollbackSelected() } }
-                    Spacer(minLength: 8)
-                    Button("移除网络…", role: .destructive) { Task { await model.removeSelected() } }.tint(.red)
-                }.controlSize(.regular).frame(minHeight: 40).disabled(locked)
-            }
+            if profile.damaged == nil { maintenance }
         }
+    }
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                SectionTitle(title: "网络身份", symbol: "person.crop.rectangle")
+                Spacer()
+                Button { model.chooseRename() } label: {
+                    Label("重命名", systemImage: "pencil").frame(minHeight: 40)
+                }.disabled(model.busy).accessibilityLabel("重命名网络")
+            }
+            LabeledContent("网络名称", value: profile.name)
+            LabeledContent("设备名称", value: profile.device)
+            LabeledContent("网络地址", value: profile.networks.joined(separator: ", "))
+            LabeledContent("有效期至", value: profile.expiration?.formatted(date: .abbreviated, time: .shortened) ?? profile.expiresAt)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("证书指纹").foregroundStyle(.secondary)
+                Text(profile.fingerprint).font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.caption).nebulaSurface()
+    }
+    private var maintenance: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionTitle(title: "配置维护", symbol: "doc.badge.gearshape")
+            Text(locked ? "请先断开此网络，再更新、恢复或移除配置。" : "更新保留上一版供恢复，原始分发文件保持不变。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("更新配置") { model.chooseImport(replacing: profile.id) }
+                Button("恢复上一版") { Task { await model.rollbackSelected() } }
+                Spacer(minLength: 8)
+                Button("移除网络…", role: .destructive) { Task { await model.removeSelected() } }.tint(.red)
+            }.controlSize(.regular).frame(minHeight: 40).disabled(locked)
+        }
+    }
+}
+
+/// Replaces a network's details when its managed copy cannot be read (#126).
+struct DamagedNetworkView: View {
+    @ObservedObject var model: AppModel
+    let profile: NetworkProfile
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionTitle(title: "无法读取此网络的配置", symbol: "exclamationmark.triangle")
+            Text(profile.damaged?.message ?? "").foregroundStyle(.orange)
+            Text("应用保存的副本已损坏，不能用它连接；其他网络不受影响。可以尝试恢复上一版，或移除后用管理员提供的原始文件重新导入。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("恢复上一版") { Task { await model.rollbackSelected() } }
+                Spacer(minLength: 8)
+                Button("移除网络…", role: .destructive) { Task { await model.removeSelected() } }.tint(.red)
+            }.frame(minHeight: 40).disabled(model.busy || model.status.profileID == profile.id)
+        }.font(.callout).nebulaSurface()
     }
 }
 

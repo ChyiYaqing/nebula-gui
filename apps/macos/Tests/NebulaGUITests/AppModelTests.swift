@@ -73,6 +73,28 @@ import NebulaClient
         }
         return backend
     }
+    /// #126: choosing an unreadable network explains itself and leaves the current connection alone.
+    func testConnectingDamagedNetworkSendsNothing() async throws {
+        let backend = controlledBackend()
+        let model = AppModel(client: backend)
+        var broken = try profile("broken"); broken.damaged = BackendProblem(code: "corrupt_store", message: "配置摘要损坏。")
+        model.profiles = [try profile("good"), broken]; model.selectedID = "broken"
+        model.authorization = try JSONDecoder().decode(AuthorizationState.self, from: Data(#"{"available":true}"#.utf8))
+        model.status = ConnectionStatus(state: "started", profileID: "good", error: nil, peers: [])
+        await model.connectSelected()
+        XCTAssertTrue(backend.calls.isEmpty)
+        XCTAssertEqual(model.problem?.code, "corrupt_store")
+        XCTAssertEqual(model.status.profileID, "good")
+        XCTAssertTrue(model.status.isStarted)
+        XCTAssertFalse(model.busy)
+    }
+    func testDamagedNetworkDecodesWithoutAnExpiryReminder() throws {
+        let data = Data(#"[{"id":"b","name":"无法读取的网络","device":"","networks":[],"groups":null,"fingerprint":"","expiresAt":"0001-01-01T00:00:00Z","importedAt":"0001-01-01T00:00:00Z","version":"","digest":"","damaged":{"code":"corrupt_store","message":"配置索引损坏。","field":"profileID"}}]"#.utf8)
+        let listed = try JSONDecoder().decode([NetworkProfile].self, from: data)
+        XCTAssertEqual(listed[0].damaged?.message, "配置索引损坏。")
+        XCTAssertNil(listed[0].daysRemaining)
+        XCTAssertTrue(CertificateReminders.plan(profiles: listed, now: Date()).isEmpty)
+    }
     func profile(_ id: String, name: String = "Test") throws -> NetworkProfile {
         let data = Data("""
         {"id":"\(id)","name":"\(name)","device":"test","networks":["192.0.2.1/24"],

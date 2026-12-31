@@ -20,7 +20,10 @@ public struct NetworkProfile: Codable, Sendable, Identifiable, Equatable {
     public let importedAt: String
     public let version: String
     public let digest: String
+    /// Set when the managed copy cannot be read (#126): the network can only be restored or removed.
+    public var damaged: BackendProblem?
     public var expiration: Date? {
+        guard damaged == nil else { return nil } // Unknown, not expired.
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)

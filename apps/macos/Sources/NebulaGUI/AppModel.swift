@@ -400,6 +400,8 @@ extension BackendClient: AppBackend {}
         if isCurrentStarted { await disconnect(); return }
         if !authorization.available { upgradingAuthorization = false; removingAuthorization = false; showAuthorizationReview = true; return }
         guard let selected else { return }
+        // Checked before anything else: it must not cost the user the current connection.
+        if let damaged = selected.damaged { problem = damaged; return }
         recoveryTask?.cancel(); recoveryTask = nil
         let generation = recovery.userConnect(selected.id)
         busy = true; connectionBusy = true; problem = nil
