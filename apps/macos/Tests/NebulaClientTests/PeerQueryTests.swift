@@ -24,6 +24,13 @@ final class PeerQueryTests: XCTestCase {
         XCTAssertTrue(PeerQuery.matching(peers, text: "missing", filter: .all).isEmpty)
         XCTAssertTrue(PeerQuery.matching([], text: "", filter: .all).isEmpty)
     }
+    /// #130: nodes still in handshake have no name, so the address decides, as a number.
+    func testUnnamedNodesSortByNumericAddress() {
+        let addresses = ["10.73.0.100", "10.73.0.9", "10.73.1.1", "10.73.0.10"]
+        let unnamed = addresses.map { KnownPeer(name: "", addresses: [$0], pending: true) }
+        XCTAssertEqual(PeerQuery.matching(unnamed, text: "", filter: .all).flatMap(\.addresses),
+                       ["10.73.0.9", "10.73.0.10", "10.73.0.100", "10.73.1.1"])
+    }
     func testLargeSnapshotsRetainEveryMatchingRecordForPaging() {
         let many = (0..<501).map { KnownPeer(name: "node\($0)", addresses: ["10.1.\($0 / 255).\($0 % 255)"], pending: $0.isMultiple(of: 2)) }
         let result = PeerQuery.matching(many, text: "node", filter: .all)
