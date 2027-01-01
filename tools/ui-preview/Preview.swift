@@ -113,6 +113,11 @@ import NebulaClient
                 model.authorization = try! JSONDecoder().decode(AuthorizationState.self, from: Data(#"{"available":true,"helperRelease":"9.9.9","updateRequired":true,"helperNewer":true}"#.utf8))
                 model.upgradingAuthorization = args.contains("--review")
             }
+            if scenario == "damaged" {
+                var broken = second; broken.damaged = BackendProblem(code: "corrupt_store", message: "配置摘要损坏。")
+                model.profiles = [first, broken]; model.selectedID = args.contains("--menu") ? first.id : broken.id
+                model.status = ConnectionStatus(state: "started", profileID: first.id, error: nil, peers: peers, startedAt: "2026-11-05T02:00:00Z")
+            }
             if scenario == "update" { await model.checkForUpdates() }
             if scenario == "empty" { model.profiles = []; model.selectedID = nil }
             if scenario == "missing" || scenario == "unavailable" { model.authorization = .missing }

@@ -168,12 +168,32 @@ func (s *Store) List() ([]Profile, error) {
 		}
 		p, _, err := s.Load(id)
 		if err != nil {
-			return nil, err
+			p = s.damagedProfile(id, err)
 		}
 		profiles = append(profiles, p)
 	}
-	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ImportedAt.Before(profiles[j].ImportedAt) })
+	sort.SliceStable(profiles, func(i, j int) bool {
+		a, b := profiles[i], profiles[j]
+		if (a.Damaged == nil) != (b.Damaged == nil) {
+			return a.Damaged == nil
+		}
+		return a.ImportedAt.Before(b.ImportedAt)
+	})
 	return profiles, nil
+}
+
+// damagedProfile stands in for a profile that cannot be read, so it stays visible
+// and removable without hiding the others (#126).
+func (s *Store) damagedProfile(id string, err error) Profile {
+	damage := &Problem{Code: "corrupt_store", Message: "受管配置无法读取。", Field: "profileID"}
+	errors.As(err, &damage)
+	name := "无法读取的网络"
+	if index, err := s.index(id); err == nil {
+		if saved, err := normalizedProfileName(index.DisplayName); err == nil {
+			name = saved
+		}
+	}
+	return Profile{ID: id, Name: name, Networks: []string{}, Damaged: damage}
 }
 
 var syncDir = syncDirectory
@@ -325,15 +345,26 @@ func (s *Store) Rollback(id string) (Profile, error) {
 	return profile, e
 }
 func (s *Store) Remove(id string) error {
+	index := filepath.Join(s.root, "profiles", id+".json")
 	if _, e := s.index(id); e != nil {
-		return e
+		if !safeID.MatchString(id) {
+			return e
+		}
+		if _, err := os.Lstat(index); err != nil {
+			return e
+		}
+		// A damaged index (#126) cannot serve as the marker that an interrupted cleanup
+		// resumes from. Its replacement names a version that does not exist.
+		if err := atomicJSON(index, pointer{Version: newID()}); err != nil {
+			return err
+		}
 	}
 	// Keep a recoverable removal marker so a crash or failed unlink can be retried.
 	marker := filepath.Join(s.root, "profiles", id+".removed")
 	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 		return errors.New("removal marker already exists")
 	}
-	if err := os.Rename(filepath.Join(s.root, "profiles", id+".json"), marker); err != nil {
+	if err := os.Rename(index, marker); err != nil {
 		return err
 	}
 	pending := problem("profile_cleanup_pending", "\u914d\u7f6e\u5df2\u79fb\u9664\uff0c\u4f46\u53d7\u7ba1\u526f\u672c\u6e05\u7406\u5c1a\u672a\u5b8c\u6210\uff1b\u5237\u65b0\u65f6\u5c06\u91cd\u8bd5\u3002", "")
