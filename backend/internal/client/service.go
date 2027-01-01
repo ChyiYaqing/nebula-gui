@@ -133,6 +133,26 @@ func (s *Service) Handle(r Request) Response {
 	}
 	return res
 }
+
+// verified loads a saved network and repeats every import check on it. Read-only.
+func (s *Service) verified(id string) (Profile, *Candidate, error) {
+	p, _, err := s.store.Load(id)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	dir, err := s.store.versionDir(p.ID, p.Version)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	c, err := Inspect(filepath.Join(dir, "config.yaml"), p.Name, nil, time.Now())
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	if c.Profile.Digest != p.Digest {
+		return Profile{}, nil, problem("source_changed", "受管配置已改变，请重新导入。", "config")
+	}
+	return p, c, nil
+}
 func (s *Service) invoke(r Request) (any, error) {
 	switch r.Method {
 	case "authorization":
@@ -196,6 +216,10 @@ func (s *Service) invoke(r Request) (any, error) {
 			return s.store.Rollback(r.ProfileID)
 		}
 		return map[string]bool{"removed": true}, s.store.Remove(r.ProfileID)
+	case "check":
+		// Asked before switching, so an unusable network never costs the current one (#133).
+		p, _, err := s.verified(r.ProfileID)
+		return p, err
 	case "connect":
 		status := s.status()
 		if status.ProfileID != "" {
@@ -207,20 +231,9 @@ func (s *Service) invoke(r Request) (any, error) {
 			}
 			return nil, problem("already_connected", "请先断开当前网络，再切换配置。", "profileID")
 		}
-		p, _, err := s.store.Load(r.ProfileID)
+		p, c, err := s.verified(r.ProfileID)
 		if err != nil {
 			return nil, err
-		}
-		dir, err := s.store.versionDir(p.ID, p.Version)
-		if err != nil {
-			return nil, err
-		}
-		c, err := Inspect(filepath.Join(dir, "config.yaml"), p.Name, nil, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		if c.Profile.Digest != p.Digest {
-			return nil, problem("source_changed", "受管配置已改变，请重新导入。", "config")
 		}
 		s.failure = nil
 		if err = s.engine.Start(c.Config); err != nil {
