@@ -19,7 +19,7 @@ public enum PeerQuery {
             if left.pending != right.pending { return !left.pending }
             let order = left.name.localizedStandardCompare(right.name)
             if order != .orderedSame { return order == .orderedAscending }
-            return left.id < right.id
+            return left.id.compare(right.id, options: .numeric) == .orderedAscending // Nodes still in handshake have no name.
         }
     }
     private static func folded(_ text: String) -> String {
