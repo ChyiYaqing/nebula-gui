@@ -65,10 +65,26 @@ extension AppModelTests {
         updater.latestResult = .failure(BackendProblem(code: "update_network", message: "offline"))
         clock += 60
         await model.checkForUpdates()
-        XCTAssertEqual(model.updateState, .failed("offline", nil))
+        XCTAssertEqual(model.updateState, .failed("offline", update()), "the release found earlier stays reachable")
         XCTAssertEqual(model.lastUpdateCheck, clock - 60, "a failed check does not count as checked")
         XCTAssertEqual(model.problem, nil, "update failures never become connection problems")
         XCTAssertEqual(updater.steps, ["latest 0.1.0-rc1", "latest 0.1.0-rc1", "latest 0.1.0-rc1"])
+    }
+
+    func testFailedAutomaticCheckKeepsTheOfferedUpdate() async throws {
+        let updater = FakeUpdater(); updater.latestResult = .success(update())
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let model = AppModel(client: controlledBackend(), now: { clock }, defaults: updateDefaults(), updater: updater)
+        await model.checkForUpdatesIfDue()
+        XCTAssertEqual(model.updateState, .available(update()))
+        updater.latestResult = .failure(BackendProblem(code: "update_network", message: "offline"))
+        clock += 25 * 3600
+        await model.checkForUpdatesIfDue()
+        XCTAssertEqual(updater.steps.count, 2)
+        XCTAssertEqual(model.updateState, .available(update()), "the user did not ask, and the offer still stands")
+        updater.latestResult = .success(nil) // The release was withdrawn.
+        await model.checkForUpdatesIfDue()
+        XCTAssertEqual(model.updateState, .upToDate)
     }
 
     func testAutomaticChecksRunOncePerDayAndCanBeTurnedOff() async throws {

@@ -715,10 +715,11 @@ extension AppModel {
     func checkForUpdatesIfDue() async {
         guard automaticUpdateChecks else { return }
         if let last = lastUpdateCheck, now().timeIntervalSince(last) < 24 * 3600 { return }
-        await checkForUpdates()
+        await checkForUpdates(automatic: true)
     }
-    func checkForUpdates() async {
+    func checkForUpdates(automatic: Bool = false) async {
         guard let updater, let current = updater.currentVersion, !updateInProgress, !shuttingDown else { return }
+        let previous = updateState, known = availableUpdate
         updateState = .checking
         do {
             let found = try await updater.latest(after: current)
@@ -727,7 +728,9 @@ extension AppModel {
             updateState = found.map(UpdateState.available) ?? .upToDate
         } catch {
             guard !shuttingDown else { return }
-            updateState = .failed(updateMessage(error), nil)
+            // A failed check says nothing about the release already found (#131).
+            if automatic, case .available = previous { updateState = previous }
+            else { updateState = .failed(updateMessage(error), known) }
         }
     }
     /// Called after the user confirmed that the connection will be interrupted.
