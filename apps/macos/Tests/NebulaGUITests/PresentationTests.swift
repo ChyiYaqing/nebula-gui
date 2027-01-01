@@ -70,7 +70,7 @@ extension AppModelTests {
         XCTAssertEqual(backend.calls.last?.addresses, ["192.0.2.12"], "pending peers are never probed")
         try backend.replyJSON("sample", data: round(9.5))
         await task.value
-        XCTAssertEqual(model.latency.latest(for: "192.0.2.12")?.ms, 9.5)
+        XCTAssertEqual(model.latency.points(for: "192.0.2.12").last?.ms, 9.5)
         // Reconnect while a round is in flight: its result belongs to the old session.
         let second = backend.expect("sample")
         let stale = Task { await model.sampleLatency() }

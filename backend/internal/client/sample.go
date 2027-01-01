@@ -20,7 +20,7 @@ const (
 
 type LatencySample struct {
 	Address   string   `json:"address"`
-	Status    string   `json:"status"` // reply, timeout (no ICMP reply), unavailable, unmeasured
+	Status    string   `json:"status"` // reply, timeout (no ICMP reply), unavailable (cannot be probed), unmeasured (round limit)
 	LatencyMS *float64 `json:"latencyMS,omitempty"`
 }
 type SampleRound struct {
@@ -42,15 +42,20 @@ func (s *Service) sample(addresses []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	targets := make([]netip.Addr, 0, len(addresses))
-	seen := map[netip.Addr]bool{}
+	samples := make([]LatencySample, 0, len(addresses))
+	targets := make([]netip.Addr, 0, len(addresses)) // Zero where the address must not be probed.
+	seen := map[string]bool{}
 	for _, text := range addresses {
+		// A peer may also hold addresses outside this device's networks (#119): those
+		// are never probed, and do not cost the other nodes their results.
 		address, err := validateProbeTarget(text, profile.Networks)
-		if err != nil {
-			return nil, err
+		sample := LatencySample{Address: text, Status: "unavailable"}
+		if err == nil {
+			sample = LatencySample{Address: address.String(), Status: "unmeasured"}
 		}
-		if !seen[address] {
-			seen[address] = true
+		if !seen[sample.Address] {
+			seen[sample.Address] = true
+			samples = append(samples, sample)
 			targets = append(targets, address)
 		}
 	}
@@ -64,11 +69,12 @@ func (s *Service) sample(addresses []string) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sampleRoundLimit)
 	defer cancel()
-	samples := make([]LatencySample, len(targets))
 	slots := make(chan struct{}, sampleConcurrency)
 	var wg sync.WaitGroup
 	for i, target := range targets {
-		samples[i] = LatencySample{Address: target.String(), Status: "unmeasured"}
+		if !target.IsValid() {
+			continue
+		}
 		local, _ := probeSource(target, profile.Networks) // validateProbeTarget found the network.
 		wg.Add(1)
 		go func(i int, target, local netip.Addr) {

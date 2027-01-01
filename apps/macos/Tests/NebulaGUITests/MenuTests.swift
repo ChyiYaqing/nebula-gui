@@ -47,7 +47,7 @@ extension AppModelTests {
         await fulfillment(of: [requested], timeout: 2)
         try backend.replyJSON("sample", data: Data(#"{"observedAt":"2026-11-08T05:01:00Z","samples":[{"address":"192.0.2.12","status":"reply","latencyMS":12}]}"#.utf8))
         await task.value
-        XCTAssertEqual(model.latency.latest(for: "192.0.2.12")?.ms, 12)
+        XCTAssertEqual(model.latency.points(for: "192.0.2.12").last?.ms, 12)
         model.showMenu(false)
         await model.sampleLatency() // Closed again: no further request.
         XCTAssertEqual(backend.calls.filter { $0.method == "sample" }.count, 1)

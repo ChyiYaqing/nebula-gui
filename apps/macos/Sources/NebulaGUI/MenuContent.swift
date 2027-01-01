@@ -135,8 +135,9 @@ struct MenuContent: View {
     /// Active tunnels as a big number with the median latency; a dash when not connected.
     private var nodesTile: some View {
         let active = model.status.peers.filter { !$0.pending }.count
-        let median = model.latency.summary(addresses: LatencyTargets.of(model.status.peers)).median
-        let caption = !running ? "未连接" : active == 0 ? "暂无活动隧道" : median.map { "中位 \(latencyText($0))" } ?? "采样中"
+        let latency = model.latency.summary(addresses: LatencyTargets.of(model.status.peers))
+        let caption = !running ? "未连接" : active == 0 ? "暂无活动隧道" : latency.median.map { "中位 \(latencyText($0))" }
+            ?? (latency.grades.isEmpty ? latency.unavailable > 0 ? "延迟不可用" : "采样中" : "无回复")
         return PaperTile(height: 156) {
             TileLabel("活动节点")
             Spacer(minLength: 0)
@@ -192,18 +193,19 @@ struct MenuContent: View {
             ForEach(Array(peers.prefix(Self.nodeLimit))) { peer in
                 let address = peer.addresses.first ?? ""
                 let points = model.latency.points(for: address)
+                let reading = model.latency.reading(for: address)
                 HStack(spacing: 8) {
                     Text(peer.name.isEmpty ? address : peer.name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 6)
                     LatencySparkline(points: points, color: lineGrade(points).color).frame(width: 56, height: 16)
-                    Text(points.last.map { latencyText($0.ms) } ?? "采样中")
+                    Text(reading.text)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(points.last == nil ? Paper.muted : LatencyGrade.of(points.last?.ms ?? nil).color)
+                        .foregroundStyle(reading.color ?? Paper.muted)
                         .frame(width: 56, alignment: .trailing)
                 }
                 .frame(minHeight: 24)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(peer.name) 延迟 \(points.last.map { latencyText($0.ms) } ?? "采样中")")
+                .accessibilityLabel("\(peer.name) 延迟 \(reading.text)")
             }
             if peers.count > Self.nodeLimit {
                 menuRow("查看全部 \(peers.count) 个节点…", symbol: "point.3.connected.trianglepath.dotted") {

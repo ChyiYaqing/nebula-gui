@@ -47,7 +47,7 @@ final class LatencyTests: XCTestCase {
         for i in 0..<75 { history.record(round([("a", "reply", Double(i))]), session: "s") }
         XCTAssertEqual(history.points(for: "a").count, LatencyHistory.capacity)
         XCTAssertEqual(history.points(for: "a").first?.ms, 15)
-        XCTAssertEqual(history.latest(for: "a")?.ms, 74)
+        XCTAssertEqual(history.points(for: "a").last?.ms, 74)
     }
 
     func testNewSessionClearsHistory() {
@@ -59,6 +59,27 @@ final class LatencyTests: XCTestCase {
         history.reset()
         XCTAssertTrue(history.isEmpty)
         XCTAssertNil(history.session)
+    }
+
+    /// #119: an address that cannot be probed is neither still sampling, nor lost, nor as good as before.
+    func testUnavailableReadingIsNeitherPendingNorLoss() {
+        var history = LatencyHistory()
+        XCTAssertEqual(history.reading(for: "a"), .pending)
+        history.record(round([("a", "unavailable", nil), ("b", "reply", 8)]), session: "s")
+        XCTAssertEqual(history.reading(for: "a"), .unavailable)
+        XCTAssertEqual(history.stats(for: "a").samples, 0)
+        history.record(round([("a", "reply", 5), ("b", "unavailable", nil)]), session: "s")
+        guard case .measured(let point) = history.reading(for: "a") else { return XCTFail("a reply ends the unavailable state") }
+        XCTAssertEqual(point.ms, 5)
+        let summary = history.summary(addresses: ["a", "b", "c"]) // b's earlier reply no longer counts
+        XCTAssertEqual(summary.median, 5)
+        XCTAssertEqual(summary.grades, [.good: 1])
+        XCTAssertEqual(summary.unavailable, 1)
+        XCTAssertEqual(history.points(for: "b").count, 1) // the chart keeps its history
+        history.record(round([("b", "unmeasured", nil)]), session: "s")
+        XCTAssertEqual(history.reading(for: "b"), .unavailable) // a round that never reached it changes nothing
+        history.record(round([("c", "reply", 1)]), session: "reconnected")
+        XCTAssertEqual(history.reading(for: "b"), .pending)
     }
 
     func testGradesAndSummary() {

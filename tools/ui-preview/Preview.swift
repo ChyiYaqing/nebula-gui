@@ -98,6 +98,11 @@ import NebulaClient
                     model.latency.record(LatencyRound(observedAt: "2026-11-05T02:05:00Z", samples: [sample("192.0.2.12", steady), sample("192.0.2.20", jitter), sample("192.0.2.40", slow)]), session: "preview")
                 }
                 model.latencyExpanded = ["192.0.2.20"]
+                if scenario == "monitor-unavailable" || scenario == "monitor-blocked" {
+                    let blocked = scenario == "monitor-blocked" ? ["192.0.2.12", "192.0.2.20", "192.0.2.40"] : ["192.0.2.20"]
+                    if scenario == "monitor-blocked" { model.latency.reset() }
+                    model.latency.record(LatencyRound(observedAt: "2026-11-05T02:05:05Z", samples: blocked.map { LatencySample(address: $0, status: "unavailable", latencyMS: nil) }), session: "preview")
+                }
             }
             if scenario == "logs-upgrade" {
                 model.status = ConnectionStatus(state: "started", profileID: first.id, error: nil, peers: peers, startedAt: "2026-11-05T02:00:00Z")

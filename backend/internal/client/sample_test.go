@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -47,12 +48,8 @@ func TestSampleRejectsOutOfContractRequests(t *testing.T) {
 		addresses []string
 		code      string
 	}{
-		"empty":       {nil, "invalid_target"},
-		"too many":    {tooMany, "too_many_targets"},
-		"out of net":  {[]string{"10.73.0.3", "192.0.2.10"}, "invalid_target"},
-		"self":        {[]string{"10.73.0.2"}, "invalid_target"},
-		"broadcast":   {[]string{"10.73.0.255"}, "invalid_target"},
-		"not an addr": {[]string{"example.com"}, "invalid_target"},
+		"empty":    {nil, "invalid_target"},
+		"too many": {tooMany, "too_many_targets"},
 	} {
 		if r := sampleRequest(s, c.addresses...); r.Error == nil || r.Error.Code != c.code {
 			t.Errorf("%s: got %+v, want %s", name, r.Error, c.code)
@@ -66,6 +63,58 @@ func TestSampleRejectsOutOfContractRequests(t *testing.T) {
 	}
 	if r := sampleRequest(s, "10.73.0.3"); r.Error == nil || r.Error.Code != "sample_rate_limited" {
 		t.Fatalf("second round within %s: %+v", sampleMinimumSpacing, r.Error)
+	}
+}
+
+// #119: an address this device cannot probe reports so by itself, is never sent to,
+// and leaves the other nodes' results intact.
+func TestSampleKeepsOtherNodesWhenAnAddressCannotBeProbed(t *testing.T) {
+	s := startedSampleService(t)
+	var mu sync.Mutex
+	probed := []string{}
+	s.sampleOne = func(_ context.Context, target string, _ netip.Addr) LatencySample {
+		mu.Lock()
+		defer mu.Unlock()
+		probed = append(probed, target)
+		ms := 7.0
+		return LatencySample{Status: "reply", LatencyMS: &ms}
+	}
+	// Outside the certificate network (IPv4 and IPv6), this device itself, broadcast, not an address.
+	refused := []string{"192.0.2.10", "fd00::3", "10.73.0.2", "10.73.0.255", "example.com"}
+	r := sampleRequest(s, append(append([]string{}, refused...), "10.73.0.3")...)
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	samples := r.Result.(SampleRound).Samples
+	if len(samples) != len(refused)+1 {
+		t.Fatalf("samples = %+v", samples)
+	}
+	for i, address := range refused {
+		if samples[i].Address != address || samples[i].Status != "unavailable" || samples[i].LatencyMS != nil {
+			t.Errorf("%s: %+v", address, samples[i])
+		}
+	}
+	if last := samples[len(refused)]; last.Address != "10.73.0.3" || last.Status != "reply" || *last.LatencyMS != 7 {
+		t.Errorf("reachable node: %+v", last)
+	}
+	if len(probed) != 1 || probed[0] != "10.73.0.3" {
+		t.Fatalf("probed %v, want only 10.73.0.3", probed)
+	}
+}
+
+// #119: the kernel lists a host once for each of its overlay addresses.
+func TestStatusListsAMultiAddressNodeOnce(t *testing.T) {
+	both := []string{"10.73.0.3", "fd00::3"}
+	s := NewService(openStore(t), &fakeEngine{peers: []Peer{
+		{Name: "node", Addresses: both}, {Name: "node", Addresses: both},
+		{Name: "node", Addresses: both, Pending: true}, {Name: "node", Addresses: both, Pending: true},
+		{Name: "other", Addresses: []string{"10.73.0.4"}},
+	}})
+	t.Cleanup(func() { s.Close() })
+	peers := s.Handle(Request{Version: 1, ID: "status", Method: "status"}).Result.(Status).Peers
+	want := []Peer{{Name: "node", Addresses: both}, {Name: "other", Addresses: []string{"10.73.0.4"}}, {Name: "node", Addresses: both, Pending: true}}
+	if !reflect.DeepEqual(peers, want) {
+		t.Fatalf("peers = %+v", peers)
 	}
 }
 
