@@ -38,11 +38,13 @@ func TestCABundleDuringRotation(t *testing.T) {
 		bundle func(current []byte) []byte
 		want   string
 	}{
-		"expired first":      {func(c []byte) []byte { return bytes.Join([][]byte{old, c}, nil) }, ""},
-		"expired last":       {func(c []byte) []byte { return bytes.Join([][]byte{c, old}, nil) }, ""},
-		"only expired":       {func([]byte) []byte { return old }, "invalid_ca"},
-		"damaged after both": {func(c []byte) []byte { return bytes.Join([][]byte{old, c, []byte("-----BEGIN NEBULA CERTIFICATE V2-----\n!\n")}, nil) }, "invalid_ca"},
-		"issuer missing":     {func([]byte) []byte { return bytes.Join([][]byte{old, otherCA(t)}, nil) }, "untrusted_certificate"},
+		"expired first": {func(c []byte) []byte { return bytes.Join([][]byte{old, c}, nil) }, ""},
+		"expired last":  {func(c []byte) []byte { return bytes.Join([][]byte{c, old}, nil) }, ""},
+		"only expired":  {func([]byte) []byte { return old }, "invalid_ca"},
+		"damaged after both": {func(c []byte) []byte {
+			return bytes.Join([][]byte{old, c, []byte("-----BEGIN NEBULA CERTIFICATE V2-----\n!\n")}, nil)
+		}, "invalid_ca"},
+		"issuer missing": {func([]byte) []byte { return bytes.Join([][]byte{old, otherCA(t)}, nil) }, "untrusted_certificate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := fixture(t)
