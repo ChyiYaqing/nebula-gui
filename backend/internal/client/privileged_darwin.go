@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const HelperRelease = "0.4.3"
+const HelperRelease = "0.4.4"
 
 const HelperSocket = "/private/var/run/nebula-gui/helper.sock"
 const HelperExecutable = "/Library/PrivilegedHelperTools/net.nebula.gui/nebula-gui-helper"
