@@ -402,6 +402,13 @@ extension BackendClient: AppBackend {}
         guard let selected else { return }
         // Checked before anything else: it must not cost the user the current connection.
         if let damaged = selected.damaged { problem = damaged; return }
+        if status.isStarted {
+            busy = true; problem = nil
+            defer { busy = false }
+            do { _ = try await client.send(BackendRequest(method: "check", profileID: selected.id), as: NetworkProfile.self) }
+            catch { if !shuttingDown { setProblem(error) }; return }
+            guard !shuttingDown else { return }
+        }
         recoveryTask?.cancel(); recoveryTask = nil
         let generation = recovery.userConnect(selected.id)
         busy = true; connectionBusy = true; problem = nil

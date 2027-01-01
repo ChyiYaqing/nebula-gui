@@ -60,8 +60,10 @@ extension AppModelTests {
         let unchanged = await model.switchNetwork(to: "first")
         XCTAssertTrue(unchanged, "the current network is a no-op")
         XCTAssertTrue(backend.calls.isEmpty)
-        let disconnecting = backend.expect("disconnect"), connecting = backend.expect("connect")
+        let checking = backend.expect("check"), disconnecting = backend.expect("disconnect"), connecting = backend.expect("connect")
         let task = Task { await model.switchNetwork(to: "second") }
+        await fulfillment(of: [checking], timeout: 2)
+        try backend.reply("check", profile("second"))
         await fulfillment(of: [disconnecting], timeout: 2)
         XCTAssertTrue(model.busy, "busy while switching, so the menu disables other rows")
         try backend.replyJSON("disconnect", data: Data(#"{"state":"disconnected","peers":[]}"#.utf8))

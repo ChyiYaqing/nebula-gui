@@ -184,13 +184,36 @@ import NebulaClient
         XCTAssertEqual(backend.calls.map(\.method), ["connect", "disconnect"])
         _ = await model.shutdown()
     }
+    /// #133: the current connection and its automatic recovery survive a switch that cannot work.
+    func testSwitchToUnusableNetworkKeepsTheCurrentConnection() async throws {
+        let backend = controlledBackend(); let model = try model(backend)
+        let starting = backend.expect("connect")
+        let first = Task { await model.connectSelected() }
+        await fulfillment(of: [starting], timeout: 2)
+        try backend.reply("connect", started()); await first.value
+        model.selectedID = "second"
+        let checking = backend.expect("check")
+        let task = Task { await model.connectSelected() }
+        await fulfillment(of: [checking], timeout: 2)
+        backend.fail("check", code: "expired"); await task.value
+        XCTAssertEqual(backend.calls.map(\.method), ["connect", "check"])
+        XCTAssertEqual(model.problem?.code, "expired")
+        XCTAssertTrue(model.status.isStarted)
+        XCTAssertEqual(model.status.profileID, "first")
+        XCTAssertEqual(model.recoveryProfileID, "first")
+        XCTAssertFalse(model.busy)
+        _ = await model.shutdown()
+    }
     func testSwitchWaitsForConfirmedCleanupBeforeConnecting() async throws {
         let backend = controlledBackend(); let model = try model(backend)
         model.status = started(); model.selectedID = "second"
-        let stopping = backend.expect("disconnect"), starting = backend.expect("connect")
+        let checking = backend.expect("check"), stopping = backend.expect("disconnect"), starting = backend.expect("connect")
         let task = Task { await model.connectSelected() }
+        await fulfillment(of: [checking], timeout: 2)
+        XCTAssertEqual(backend.calls.last?.profileID, "second")
+        try backend.reply("check", profile("second"))
         await fulfillment(of: [stopping], timeout: 2)
-        XCTAssertEqual(backend.calls.map(\.method), ["disconnect"])
+        XCTAssertEqual(backend.calls.map(\.method), ["check", "disconnect"])
         try backend.reply("disconnect", ConnectionStatus.disconnected)
         await fulfillment(of: [starting], timeout: 2)
         XCTAssertEqual(backend.calls.last?.profileID, "second")
@@ -201,11 +224,13 @@ import NebulaClient
     func testSwitchCleanupFailureNeverStartsSecondNetwork() async throws {
         let backend = controlledBackend(); let model = try model(backend)
         model.status = started(); model.selectedID = "second"; model.automaticRecovery = false
-        let stopping = backend.expect("disconnect")
+        let checking = backend.expect("check"), stopping = backend.expect("disconnect")
         let task = Task { await model.connectSelected() }
+        await fulfillment(of: [checking], timeout: 2)
+        try backend.reply("check", profile("second"))
         await fulfillment(of: [stopping], timeout: 2)
         backend.fail("disconnect", code: "cleanup_incomplete"); await task.value
-        XCTAssertEqual(backend.calls.map(\.method), ["disconnect"])
+        XCTAssertEqual(backend.calls.map(\.method), ["check", "disconnect"])
         XCTAssertEqual(model.status.profileID, "first")
         XCTAssertEqual(model.status.error?.code, "cleanup_incomplete")
         _ = await model.shutdown()
