@@ -250,7 +250,9 @@ func Inspect(path, name string, files map[string]string, now time.Time) (*Candid
 		pki[role] = string(data)
 	}
 	ca, err := cert.NewCAPoolFromPEM([]byte(pki["ca"].(string)))
-	if err != nil || len(ca.CAs) == 0 {
+	// Like the kernel, accept a bundle that still holds an expired CA beside a valid one (#132).
+	// Compare exactly: a joined error also reports certificates the kernel does not support.
+	if (err != nil && err != cert.ErrExpired) || !hasValidCA(ca, now) {
 		return nil, problem("invalid_ca", "CA 证书无效、已过期或包含不支持的证书，请联系管理员。", "pki.ca")
 	}
 	host, rest, err := cert.UnmarshalCertificateFromPEM([]byte(pki["cert"].(string)))
@@ -314,6 +316,15 @@ func Inspect(path, name string, files map[string]string, now time.Time) (*Candid
 		return nil, problem("invalid_certificate", "证书没有 Nebula 地址。", "pki.cert")
 	}
 	return &Candidate{Profile: profile, Config: runtime}, nil
+}
+
+func hasValidCA(pool *cert.CAPool, now time.Time) bool {
+	for _, ca := range pool.CAs {
+		if !ca.Certificate.Expired(now) {
+			return true
+		}
+	}
+	return false
 }
 
 // These bounds precede config-test, which also allocates handshake channels.
