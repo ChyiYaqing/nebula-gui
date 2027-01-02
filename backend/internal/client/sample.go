@@ -176,9 +176,11 @@ func (r *sampleRound) send(conn net.PacketConn, i int) error {
 	return err
 }
 
-// receive matches replies until every target is settled or time is up.
+// receive matches replies until every target is settled or time is up. The socket goes
+// with it: left open, it would collect every ICMP reply on this Mac until the next round.
 func (r *sampleRound) receive(conn net.PacketConn) {
 	defer r.readers.Done()
+	defer conn.Close()
 	buffer := make([]byte, 1500)
 	for {
 		n, source, err := conn.ReadFrom(buffer)
