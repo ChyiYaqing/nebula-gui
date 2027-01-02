@@ -135,18 +135,18 @@ struct MenuContent: View {
     /// Active tunnels as a big number with the median latency; a dash when not connected.
     private var nodesTile: some View {
         let active = model.status.peers.filter { !$0.pending }.count
-        let latency = model.latency.summary(addresses: LatencyTargets.of(model.status.peers))
-        let caption = !running ? "未连接" : active == 0 ? "暂无活动隧道" : latency.median.map { "中位 \(latencyText($0))" }
-            ?? (latency.grades.isEmpty ? latency.unavailable > 0 ? "延迟不可用" : "采样中" : "无回复")
         return PaperTile(height: 156) {
             TileLabel("活动节点")
             Spacer(minLength: 0)
             Text(running ? "\(active)" : "—").font(.system(size: 44, weight: .light)).tracking(-1.6).monospacedDigit()
                 .foregroundStyle(running ? Paper.ink : Paper.muted)
-            Text(caption).font(.system(size: 11, design: .monospaced)).foregroundStyle(Paper.muted).lineLimit(1)
+            Group {
+                if !running { Text("未连接") } else if active == 0 { Text("暂无活动隧道") }
+                else if shown { MedianLatency(monitor: model.latency, addresses: LatencyTargets.of(model.status.peers)) }
+                else { Text("采样中") }
+            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Paper.muted).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(running ? "活动节点 \(active)，\(caption)" : "活动节点，未连接")
     }
 
     /// The tile turns dark with a teal glow while the tunnel is up; its switch connects or disconnects.
@@ -192,20 +192,14 @@ struct MenuContent: View {
             }
             ForEach(Array(peers.prefix(Self.nodeLimit))) { peer in
                 let address = peer.addresses.first ?? ""
-                let points = model.latency.points(for: address)
-                let reading = model.latency.reading(for: address)
                 HStack(spacing: 8) {
                     Text(peer.name.isEmpty ? address : peer.name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 6)
-                    LatencySparkline(points: points, color: lineGrade(points).color).frame(width: 56, height: 16)
-                    Text(reading.text)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(reading.color ?? Paper.muted)
-                        .frame(width: 56, alignment: .trailing)
+                    // The panel's views outlive it; while it is closed nothing here follows the samples.
+                    if shown { NodeLatency(monitor: model.latency, address: address) } else { Color.clear.frame(width: 120, height: 16) }
                 }
                 .frame(minHeight: 24)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(peer.name) 延迟 \(reading.text)")
             }
             if peers.count > Self.nodeLimit {
                 menuRow("查看全部 \(peers.count) 个节点…", symbol: "point.3.connected.trianglepath.dotted") {
@@ -294,6 +288,31 @@ struct MenuContent: View {
             Label(title, systemImage: symbol).font(.system(size: 13)).foregroundStyle(Paper.ink)
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(PressStyle())
+    }
+}
+
+private struct MedianLatency: View {
+    @ObservedObject var monitor: LatencyMonitor
+    let addresses: [String]
+    var body: some View {
+        let latency = monitor.history.summary(addresses: addresses)
+        Text(latency.median.map { "中位 \(latencyText($0))" }
+            ?? (latency.grades.isEmpty ? latency.unavailable > 0 ? "延迟不可用" : "采样中" : "无回复"))
+    }
+}
+private struct NodeLatency: View {
+    @ObservedObject var monitor: LatencyMonitor
+    let address: String
+    var body: some View {
+        let points = monitor.history.points(for: address), reading = monitor.history.reading(for: address)
+        HStack(spacing: 8) {
+            LatencySparkline(points: points, color: lineGrade(points).color).frame(width: 56, height: 16)
+            Text(reading.text)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(reading.color ?? Paper.muted)
+                .frame(width: 56, alignment: .trailing)
+                .accessibilityLabel("延迟 \(reading.text)")
+        }
     }
 }
 

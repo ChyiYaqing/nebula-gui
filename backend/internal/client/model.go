@@ -32,6 +32,10 @@ type Candidate struct {
 	Profile Profile `json:"profile"`
 	Config  []byte  `json:"-"`
 }
+
+// MaxRequestSize fits a latency round for the largest accepted number of nodes.
+const MaxRequestSize = 256 << 10
+
 type Request struct {
 	Version   int               `json:"version"`
 	ID        string            `json:"id"`

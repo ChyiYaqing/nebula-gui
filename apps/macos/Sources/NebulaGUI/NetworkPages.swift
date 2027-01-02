@@ -77,11 +77,11 @@ struct NetworkNodes: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if model.isCurrentStarted {
-                LatencySummaryCard(history: model.latency, addresses: LatencyTargets.of(model.status.peers))
+                LatencySummaryCard(monitor: model.latency, addresses: LatencyTargets.of(model.status.peers))
             }
             if model.status.profileID == profile.id {
                 PeerListView(peers: model.status.peers,
-                    latency: model.latency, monitoring: model.isCurrentStarted, expanded: $model.latencyExpanded,
+                    latency: model.isCurrentStarted ? model.latency : nil,
                     copy: { model.copyNodeAddress($0) }).id(profile.id)
             } else {
                 VStack(alignment: .leading, spacing: 12) {

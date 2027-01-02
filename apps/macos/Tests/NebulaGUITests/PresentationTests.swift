@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import NebulaClient
 import CoreGraphics
@@ -61,16 +62,16 @@ extension AppModelTests {
         let peers = try JSONDecoder().decode([KnownPeer].self, from: Data(#"[{"name":"a","addresses":["192.0.2.12"],"pending":false},{"name":"p","addresses":["192.0.2.30"],"pending":true}]"#.utf8))
         model.status = ConnectionStatus(state: "started", profileID: "first", error: nil, peers: peers, startedAt: "t1")
         await model.sampleLatency() // Nodes page hidden: ControlledBackend fails on any request.
-        XCTAssertTrue(model.latency.isEmpty)
+        XCTAssertTrue(model.latency.history.isEmpty)
         model.showNodes(true) // Test model: no services, so no timer is started.
-        func round(_ ms: Double) -> Data { Data(#"{"observedAt":"2026-11-08T04:00:00Z","samples":[{"address":"192.0.2.12","status":"reply","latencyMS":\#(ms)}]}"#.utf8) }
+        func round(_ ms: Double) -> Data { Data(#"{"observedAt":"2026-11-08T04:00:00Z","complete":true,"samples":[{"address":"192.0.2.12","status":"reply","latencyMS":\#(ms)}]}"#.utf8) }
         let first = backend.expect("sample")
         let task = Task { await model.sampleLatency() }
         await fulfillment(of: [first], timeout: 2)
         XCTAssertEqual(backend.calls.last?.addresses, ["192.0.2.12"], "pending peers are never probed")
         try backend.replyJSON("sample", data: round(9.5))
         await task.value
-        XCTAssertEqual(model.latency.points(for: "192.0.2.12").last?.ms, 9.5)
+        XCTAssertEqual(model.latency.history.points(for: "192.0.2.12").last?.ms, 9.5)
         // Reconnect while a round is in flight: its result belongs to the old session.
         let second = backend.expect("sample")
         let stale = Task { await model.sampleLatency() }
@@ -78,7 +79,7 @@ extension AppModelTests {
         model.status = ConnectionStatus(state: "started", profileID: "first", error: nil, peers: peers, startedAt: "t2")
         try backend.replyJSON("sample", data: round(50))
         await stale.value
-        XCTAssertEqual(model.latency.points(for: "192.0.2.12").count, 1)
+        XCTAssertEqual(model.latency.history.points(for: "192.0.2.12").count, 1)
         // A poll that sees the tunnel stopped clears the history.
         let status = backend.expect("status"), authorization = backend.expect("authorization")
         let poll = Task { await model.refreshStatus() }
@@ -87,8 +88,33 @@ extension AppModelTests {
         await fulfillment(of: [authorization], timeout: 2)
         try backend.replyJSON("authorization", data: Data(#"{"available":true}"#.utf8))
         await poll.value
-        XCTAssertTrue(model.latency.isEmpty)
+        XCTAssertTrue(model.latency.history.isEmpty)
         model.showNodes(false)
+        _ = await model.shutdown()
+    }
+    /// The backend answers before the echoes do, so the App collects the rest; an unfinished
+    /// round is never recorded, and neither step re-renders views that show no latency.
+    func testLatencyRoundIsCollectedUntilComplete() async throws {
+        let backend = controlledBackend()
+        let model = AppModel(client: backend, wait: { _ in })
+        model.profiles = [try profile("first")]; model.selectedID = "first"
+        let peers = try JSONDecoder().decode([KnownPeer].self, from: Data(#"[{"name":"a","addresses":["192.0.2.12"],"pending":false},{"name":"b","addresses":["192.0.2.13"],"pending":false}]"#.utf8))
+        model.status = ConnectionStatus(state: "started", profileID: "first", error: nil, peers: peers, startedAt: "t1")
+        model.showNodes(true)
+        var changes = 0
+        let observing = model.objectWillChange.sink { changes += 1 }
+        let started = backend.expect("sample"), collected = backend.expect("samples")
+        let task = Task { await model.sampleLatency() }
+        await fulfillment(of: [started], timeout: 2)
+        try backend.replyJSON("sample", data: Data(#"{"observedAt":"2026-11-08T04:00:00Z","complete":false,"samples":[{"address":"192.0.2.12","status":"reply","latencyMS":9},{"address":"192.0.2.13","status":"waiting"}]}"#.utf8))
+        await fulfillment(of: [collected], timeout: 2)
+        XCTAssertTrue(model.latency.history.isEmpty, "the round is still open")
+        try backend.replyJSON("samples", data: Data(#"{"observedAt":"2026-11-08T04:00:01Z","complete":true,"samples":[{"address":"192.0.2.12","status":"reply","latencyMS":9},{"address":"192.0.2.13","status":"timeout"}]}"#.utf8))
+        await task.value
+        XCTAssertEqual(model.latency.history.points(for: "192.0.2.12").map(\.ms), [9])
+        XCTAssertEqual(model.latency.history.points(for: "192.0.2.13").map(\.ms), [nil])
+        XCTAssertEqual(changes, 0)
+        observing.cancel()
         _ = await model.shutdown()
     }
     func testOverlappingLiveLogRefreshesSendOneRequest() async throws {
@@ -266,5 +292,26 @@ extension AppModelTests {
         XCTAssertEqual(ConnectionTileWords(model: model).state, "已连接")
         model.connectionBusy = true
         XCTAssertEqual(ConnectionTileWords(model: model).state, "处理中", "busy wins over connected")
+    }
+}
+
+/// AppKit decides occlusion from the real screen; this window lets a test decide.
+private final class OccludableWindow: NSWindow {
+    var onScreen = false { didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) } }
+    override var occlusionState: NSWindow.OcclusionState { onScreen ? .visible : [] }
+}
+extension AppModelTests {
+    func testWindowVisibilityReportsEachChangeOnce() async throws {
+        var reports: [Bool] = []
+        let first = expectation(description: "initial state")
+        let probe = WindowVisibility.Probe()
+        probe.changed = { reports.append($0); if reports.count == 1 { first.fulfill() } }
+        let window = OccludableWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = probe
+        await fulfillment(of: [first], timeout: 2)
+        window.onScreen = true; window.onScreen = true; window.onScreen = false; window.onScreen = true
+        XCTAssertEqual(reports, [false, true, false, true])
+        window.contentView = nil
     }
 }

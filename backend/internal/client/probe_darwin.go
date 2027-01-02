@@ -11,17 +11,14 @@ import (
 
 // overlayProbeSocket sends only through the interface holding this device's Nebula
 // address, so a more specific LAN or VPN route cannot answer for a Nebula node.
-func overlayProbeSocket(target, local netip.Addr) (net.PacketConn, error) {
+func overlayProbeSocket(local netip.Addr) (net.PacketConn, error) {
 	index, err := interfaceHolding(local)
 	if err != nil {
 		return nil, problem("probe_unavailable", "未找到 Nebula 隧道网卡，请断开后重新连接再测试。", "")
 	}
-	if target.Is6() != local.Is6() {
-		return nil, problem("probe_unavailable", "未找到 Nebula 隧道网卡，请断开后重新连接再测试。", "")
-	}
 	family, protocol, level, option := unix.AF_INET, unix.IPPROTO_ICMP, unix.IPPROTO_IP, unix.IP_BOUND_IF
 	var address unix.Sockaddr
-	if target.Is6() {
+	if local.Is6() {
 		family, protocol, level, option = unix.AF_INET6, unix.IPPROTO_ICMPV6, unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF
 		address = &unix.SockaddrInet6{Addr: local.As16()}
 	} else {
@@ -39,6 +36,8 @@ func overlayProbeSocket(target, local netip.Addr) (net.PacketConn, error) {
 		unix.Close(fd)
 		return nil, unavailable
 	}
+	// A whole round of replies may arrive before the reader runs. The default holds few.
+	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 1<<20)
 	file := os.NewFile(uintptr(fd), "nebula-probe")
 	defer file.Close()
 	conn, err := net.FilePacketConn(file)

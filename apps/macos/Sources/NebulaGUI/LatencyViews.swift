@@ -144,10 +144,10 @@ struct LatencyDetail: View {
 
 /// Headline: median of each active address's latest reply, plus a grade breakdown.
 struct LatencySummaryCard: View {
-    let history: LatencyHistory
+    @ObservedObject var monitor: LatencyMonitor
     let addresses: [String]
     var body: some View {
-        let summary = history.summary(addresses: addresses)
+        let summary = monitor.history.summary(addresses: addresses)
         let total = summary.grades.values.reduce(0, +)
         VStack(alignment: .leading, spacing: 12) {
             HStack {

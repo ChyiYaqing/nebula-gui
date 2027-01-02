@@ -32,6 +32,39 @@ import NebulaClient
 }
 
 @main struct UIPreview {
+    /// CPU cost of one latency round and of one peer change, per visible surface. Synthetic data, no backend.
+    @MainActor static func measure(_ model: AppModel, rounds: Int, peers count: Int) {
+        let peers = (0..<count).map { i in try! JSONDecoder().decode(KnownPeer.self, from: Data(#"{"name":"node-\#(i)","addresses":["192.0.\#(i / 250).\#(i % 250 + 1)"],"pending":false}"#.utf8)) }
+        model.status = ConnectionStatus(state: "started", profileID: model.selectedID, error: nil, peers: peers, startedAt: "2026-11-05T02:00:00Z")
+        func settle() { for _ in 0..<4 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) } }
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)) / 1e6 }
+        // "menu" is the open panel by itself; the pages are measured with the panel closed.
+        for page in [WorkspacePage.overview, .nodes, nil] {
+            let name = page?.rawValue ?? "menu"
+            func host(_ view: some View, _ size: NSSize) -> NSWindow {
+                let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false; window.contentView = NSHostingView(rootView: view); window.orderBack(nil); return window
+            }
+            let window = page.map { host(MainView(model: model, page: $0), NSSize(width: 900, height: 680)) }
+                ?? host(MenuContent(model: model), NSSize(width: 340, height: 680))
+            for _ in 0..<10 { settle() }
+            func each(_ label: String, _ change: (Int) -> Void) {
+                var costs: [Double] = []
+                for i in 0..<rounds { let start = cpu(); change(i); settle(); costs.append(cpu() - start) }
+                costs.sort()
+                print("\(name) peers=\(count) \(label): median \(String(format: "%.2f", costs[costs.count / 2])) ms, p95 \(String(format: "%.2f", costs[costs.count * 95 / 100])) ms")
+            }
+            each("idle loop") { _ in }
+            each("latency round") { i in
+                let samples = peers.prefix(64).enumerated().map { n, peer in LatencySample(address: peer.addresses[0], status: "reply", latencyMS: Double(10 + (i * 7 + n) % 40)) }
+                model.latency.record(LatencyRound(observedAt: "2026-11-05T02:05:00Z", samples: samples), session: "measure")
+            }
+            each("one node joins or leaves") { i in
+                model.status = ConnectionStatus(state: "started", profileID: model.selectedID, error: nil, peers: i % 2 == 0 ? Array(peers.dropLast()) : peers, startedAt: "2026-11-05T02:00:00Z")
+            }
+            window.orderOut(nil); window.contentView = nil
+        }
+    }
     @MainActor static func main() throws {
         let args = CommandLine.arguments
         func option(_ name: String, fallback: String = "") -> String {
@@ -97,7 +130,7 @@ import NebulaClient
                     func sample(_ a: String, _ ms: Double?) -> LatencySample { LatencySample(address: a, status: ms == nil ? "timeout" : "reply", latencyMS: ms) }
                     model.latency.record(LatencyRound(observedAt: "2026-11-05T02:05:00Z", samples: [sample("192.0.2.12", steady), sample("192.0.2.20", jitter), sample("192.0.2.40", slow)]), session: "preview")
                 }
-                model.latencyExpanded = ["192.0.2.20"]
+                model.latency.expanded = ["192.0.2.20"]
                 if scenario == "monitor-unavailable" || scenario == "monitor-blocked" {
                     let blocked = scenario == "monitor-blocked" ? ["192.0.2.12", "192.0.2.20", "192.0.2.40"] : ["192.0.2.20"]
                     if scenario == "monitor-blocked" { model.latency.reset() }
@@ -128,6 +161,12 @@ import NebulaClient
             }
             if scenario == "recovering" || scenario == "recovering-other" { await model.connectSelected() }
             if scenario.hasSuffix("-other") { model.selectedID = second.id }
+            if let rounds = Int(option("--measure")) {
+                // From the run loop, not this task: a task occupies the main queue, so nothing the views dispatch would run.
+                let count = Int(option("--peers")) ?? 3
+                RunLoop.main.perform { MainActor.assumeIsolated { measure(model, rounds: rounds, peers: count); exit(0) } }
+                return
+            }
             let baselineCalls = backend.calls
             let page = WorkspacePage(rawValue: option("--page", fallback: "overview")) ?? .overview
             let root: AnyView

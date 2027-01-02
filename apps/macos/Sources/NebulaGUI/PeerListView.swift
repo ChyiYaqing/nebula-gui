@@ -3,13 +3,11 @@ import NebulaClient
 
 struct PeerListView: View {
     let peers: [KnownPeer]
-    var latency = LatencyHistory()
-    var monitoring = false
-    @Binding var expanded: Set<String>
+    /// nil while this network is not connected.
+    var latency: LatencyMonitor?
     let copy: (String) -> Void
     @State private var query = ""
     @State private var filter: PeerFilter = .all
-    @State private var limit = 50
     private var matching: [KnownPeer] { PeerQuery.matching(peers, text: query, filter: filter) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -34,7 +32,9 @@ struct PeerListView: View {
                     Button("清除搜索和筛选") { query = ""; filter = .all }
                 }
             } else {
-                ForEach(Array(results.prefix(limit))) { peer in
+              // Lazy: only the rows on screen exist, so the length of the list costs nothing.
+              LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(results) { peer in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .top) {
                             Text(peer.name.isEmpty ? "未知名称" : peer.name).fontWeight(.medium).lineLimit(2)
@@ -46,35 +46,37 @@ struct PeerListView: View {
                             HStack(spacing: 8) {
                                 Text(address).monospaced().textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                                     .frame(maxWidth: .infinity, alignment: .leading).help(address)
-                                if monitoring && !peer.pending { latencyCell(address) }
+                                if let latency, !peer.pending { LatencyCell(monitor: latency, address: address) }
                                 CopyAddressButton(address: address, label: "复制节点地址 \(address)") { copy(address) }
                             }
-                            if monitoring && !peer.pending && expanded.contains(address) {
-                                LatencyDetail(points: latency.points(for: address), stats: latency.stats(for: address))
-                            }
+                            if let latency, !peer.pending { ExpandedLatency(monitor: latency, address: address) }
                           }
                         }
                     }.padding(.vertical, 6)
                     Divider()
                 }
+              }
                 HStack {
-                    Text("显示 \(min(limit, results.count))／\(results.count) 条匹配记录").foregroundStyle(.secondary)
+                    Text("\(results.count) 条匹配记录").foregroundStyle(.secondary)
                     Spacer()
-                    if results.count > limit { Button("加载更多") { limit += 50 } }
                     if !query.isEmpty || filter != .all { Button("清除筛选") { query = ""; filter = .all } }
                 }
             }
         }.font(.caption)
-        .onChange(of: query) { value in limit = 50; if value.count > 256 { query = String(value.prefix(256)) } }
-        .onChange(of: filter) { _ in limit = 50 }
+        .onChange(of: query) { value in if value.count > 256 { query = String(value.prefix(256)) } }
     }
-    /// Latest value and a five-minute sparkline; the chevron opens the detailed chart.
-    private func latencyCell(_ address: String) -> some View {
-        let points = latency.points(for: address)
-        let reading = latency.reading(for: address)
-        let open = expanded.contains(address)
-        return Button {
-            if open { expanded.remove(address) } else { expanded.insert(address) }
+}
+
+/// Latest value and a five-minute sparkline; the chevron opens the detailed chart.
+private struct LatencyCell: View {
+    @ObservedObject var monitor: LatencyMonitor
+    let address: String
+    var body: some View {
+        let points = monitor.history.points(for: address)
+        let reading = monitor.history.reading(for: address)
+        let open = monitor.expanded.contains(address)
+        Button {
+            if open { monitor.expanded.remove(address) } else { monitor.expanded.insert(address) }
         } label: {
             HStack(spacing: 8) {
                 Text(reading.text)
@@ -88,5 +90,15 @@ struct PeerListView: View {
         .buttonStyle(PressStyle())
         .help(open ? "收起延迟详情" : "查看延迟详情")
         .accessibilityLabel("\(address) 延迟 \(reading.text)，\(open ? "收起" : "展开")详情")
+    }
+}
+
+private struct ExpandedLatency: View {
+    @ObservedObject var monitor: LatencyMonitor
+    let address: String
+    var body: some View {
+        if monitor.expanded.contains(address) {
+            LatencyDetail(points: monitor.history.points(for: address), stats: monitor.history.stats(for: address))
+        }
     }
 }
