@@ -7,7 +7,7 @@ final class LatencyTests: XCTestCase {
     }
 
     func testDecodesBackendRound() throws {
-        let data = Data(#"{"version":1,"id":"a","result":{"observedAt":"2026-11-08T04:00:00.1Z","samples":[{"address":"10.73.0.3","status":"reply","latencyMS":9.5},{"address":"10.73.0.4","status":"timeout"}]}}"#.utf8)
+        let data = Data(#"{"version":1,"id":"a","result":{"observedAt":"2026-11-08T04:00:00.1Z","complete":true,"samples":[{"address":"10.73.0.3","status":"reply","latencyMS":9.5},{"address":"10.73.0.4","status":"timeout"}]}}"#.utf8)
         let round = try Wire.decode(LatencyRound.self, from: data, requestID: "a")
         XCTAssertEqual(round.samples.map(\.status), ["reply", "timeout"])
         XCTAssertEqual(round.samples[0].latencyMS, 9.5)
@@ -19,7 +19,7 @@ final class LatencyTests: XCTestCase {
         for ms in [10.0, 30.0, nil, 20.0] as [Double?] {
             history.record(round([("a", ms == nil ? "timeout" : "reply", ms)]), session: "s")
         }
-        history.record(round([("a", "unavailable", nil), ("a", "unmeasured", nil)]), session: "s") // not points
+        history.record(round([("a", "unavailable", nil), ("a", "waiting", nil)]), session: "s") // not points
         let stats = history.stats(for: "a")
         XCTAssertEqual(stats.samples, 4)
         XCTAssertEqual(stats.replies, 3)
@@ -99,7 +99,7 @@ final class LatencyTests: XCTestCase {
     func testTargetsSkipPendingDeduplicateAndBound() throws {
         let peers = try JSONDecoder().decode([KnownPeer].self, from: Data(#"[{"name":"a","addresses":["10.0.0.2","10.0.0.3"],"pending":false},{"name":"p","addresses":["10.0.0.9"],"pending":true},{"name":"dup","addresses":["10.0.0.2"],"pending":false}]"#.utf8))
         XCTAssertEqual(LatencyTargets.of(peers), ["10.0.0.2", "10.0.0.3"])
-        let many = (0..<100).map { KnownPeer(name: "n\($0)", addresses: ["10.1.\($0 / 250).\($0 % 250 + 1)"], pending: false) }
+        let many = (0..<5000).map { KnownPeer(name: "n\($0)", addresses: ["10.1.\($0 / 250).\($0 % 250 + 1)"], pending: false) }
         XCTAssertEqual(LatencyTargets.of(many).count, LatencyTargets.limit)
     }
 }
