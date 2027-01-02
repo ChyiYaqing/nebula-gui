@@ -55,6 +55,8 @@ type LogPage struct {
 	Entries   []LogEntry `json:"entries"`
 }
 
+// logRing keeps the newest logRingCapacity entries in place: once full, the entry
+// numbered n lives at slot (n-1) mod capacity, so adding never moves the others.
 type logRing struct {
 	mu      sync.Mutex
 	next    uint64
@@ -65,11 +67,13 @@ func (r *logRing) add(e LogEntry) {
 	e = clampEntry(e)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	slot := int(r.next % logRingCapacity)
 	r.next++
 	e.Seq = r.next
-	r.entries = append(r.entries, e)
-	if len(r.entries) > logRingCapacity {
-		r.entries = append([]LogEntry(nil), r.entries[len(r.entries)-logRingCapacity:]...)
+	if slot == len(r.entries) {
+		r.entries = append(r.entries, e)
+	} else {
+		r.entries[slot] = e
 	}
 }
 
@@ -77,11 +81,12 @@ func (r *logRing) add(e LogEntry) {
 func (r *logRing) since(after uint64) []LogEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := []LogEntry{}
-	for _, e := range r.entries {
-		if e.Seq > after {
-			out = append(out, e)
-		}
+	if kept := uint64(len(r.entries)); after < r.next-kept {
+		after = r.next - kept
+	}
+	out := make([]LogEntry, 0, r.next-min(after, r.next))
+	for ; after < r.next; after++ {
+		out = append(out, r.entries[after%logRingCapacity])
 	}
 	return out
 }

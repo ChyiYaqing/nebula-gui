@@ -1,13 +1,17 @@
 package client
 
 import (
-	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
 )
 
 func startedSampleService(t *testing.T) *Service {
@@ -33,23 +37,96 @@ func sampleRequest(s *Service, addresses ...string) Response {
 	return s.Handle(Request{Version: 1, ID: "sample", Method: "sample", Addresses: addresses})
 }
 
+// fakeNodes is an ICMP socket whose nodes answer as the test decides.
+type fakeNodes struct {
+	net.PacketConn
+	answer  func(target string, echo *icmp.Echo) []echoPacket
+	packets chan echoPacket
+	expired chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	timer   *time.Timer
+	targets []string
+}
+type echoPacket struct {
+	body   []byte
+	source net.Addr
+}
+
+func newFakeNodes(answer func(target string, echo *icmp.Echo) []echoPacket) *fakeNodes {
+	return &fakeNodes{answer: answer, packets: make(chan echoPacket, 8192), expired: make(chan struct{})}
+}
+func (f *fakeNodes) open(netip.Addr) (net.PacketConn, error) { return f, nil }
+func (f *fakeNodes) WriteTo(data []byte, to net.Addr) (int, error) {
+	request, err := icmp.ParseMessage(1, data)
+	if err != nil {
+		return 0, err
+	}
+	target := to.(*net.UDPAddr).IP.String()
+	f.mu.Lock()
+	f.targets = append(f.targets, target)
+	f.mu.Unlock()
+	for _, packet := range f.answer(target, request.Body.(*icmp.Echo)) {
+		f.packets <- packet
+	}
+	return len(data), nil
+}
+func (f *fakeNodes) ReadFrom(buffer []byte) (int, net.Addr, error) {
+	select {
+	case p := <-f.packets:
+		return copy(buffer, p.body), p.source, nil
+	case <-f.expired:
+		return 0, nil, os.ErrDeadlineExceeded
+	}
+}
+func (f *fakeNodes) SetReadDeadline(at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.timer != nil {
+		f.timer.Stop()
+	}
+	f.timer = time.AfterFunc(time.Until(at), func() { f.Close() })
+	return nil
+}
+func (f *fakeNodes) Close() error { f.once.Do(func() { close(f.expired) }); return nil }
+
+func echoReply(from string, echo *icmp.Echo) echoPacket {
+	body, _ := (&icmp.Message{Type: ipv4.ICMPTypeEchoReply, Body: echo}).Marshal(nil)
+	return echoPacket{body, &net.UDPAddr{IP: net.ParseIP(from)}}
+}
+func everyNodeAnswers(target string, echo *icmp.Echo) []echoPacket {
+	return []echoPacket{echoReply(target, echo)}
+}
+func noNodeAnswers(string, *icmp.Echo) []echoPacket { return nil }
+
+func finishedRound(t *testing.T, s *Service) SampleRound {
+	t.Helper()
+	for end := time.Now().Add(sampleWait + 2*time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		r := request(s, "samples", "")
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if round := r.Result.(SampleRound); round.Complete {
+			return round
+		}
+	}
+	t.Fatal("round never completed")
+	return SampleRound{}
+}
+
 func TestSampleRejectsOutOfContractRequests(t *testing.T) {
 	idle := NewService(openStore(t), &fakeEngine{})
 	if r := sampleRequest(idle, "10.73.0.3"); r.Error == nil || r.Error.Code != "not_connected" {
 		t.Fatalf("not connected: %+v", r.Error)
 	}
 	s := startedSampleService(t)
-	s.sampleOne = func(context.Context, string, netip.Addr) LatencySample { return LatencySample{Status: "timeout"} }
-	tooMany := make([]string, maxSampleTargets+1)
-	for i := range tooMany {
-		tooMany[i] = fmt.Sprintf("10.73.0.%d", i+3)
-	}
+	s.openProbe = newFakeNodes(everyNodeAnswers).open
 	for name, c := range map[string]struct {
 		addresses []string
 		code      string
 	}{
 		"empty":    {nil, "invalid_target"},
-		"too many": {tooMany, "too_many_targets"},
+		"too many": {make([]string, maxSampleTargets+1), "too_many_targets"},
 	} {
 		if r := sampleRequest(s, c.addresses...); r.Error == nil || r.Error.Code != c.code {
 			t.Errorf("%s: got %+v, want %s", name, r.Error, c.code)
@@ -69,23 +146,14 @@ func TestSampleRejectsOutOfContractRequests(t *testing.T) {
 // #119: an address this device cannot probe reports so by itself, is never sent to,
 // and leaves the other nodes' results intact.
 func TestSampleKeepsOtherNodesWhenAnAddressCannotBeProbed(t *testing.T) {
-	s := startedSampleService(t)
-	var mu sync.Mutex
-	probed := []string{}
-	s.sampleOne = func(_ context.Context, target string, _ netip.Addr) LatencySample {
-		mu.Lock()
-		defer mu.Unlock()
-		probed = append(probed, target)
-		ms := 7.0
-		return LatencySample{Status: "reply", LatencyMS: &ms}
-	}
+	s, nodes := startedSampleService(t), newFakeNodes(everyNodeAnswers)
+	s.openProbe = nodes.open
 	// Outside the certificate network (IPv4 and IPv6), this device itself, broadcast, not an address.
 	refused := []string{"192.0.2.10", "fd00::3", "10.73.0.2", "10.73.0.255", "example.com"}
-	r := sampleRequest(s, append(append([]string{}, refused...), "10.73.0.3")...)
-	if r.Error != nil {
+	if r := sampleRequest(s, append(append([]string{}, refused...), "10.73.0.3", "10.73.0.3")...); r.Error != nil {
 		t.Fatal(r.Error)
 	}
-	samples := r.Result.(SampleRound).Samples
+	samples := finishedRound(t, s).Samples
 	if len(samples) != len(refused)+1 {
 		t.Fatalf("samples = %+v", samples)
 	}
@@ -94,11 +162,117 @@ func TestSampleKeepsOtherNodesWhenAnAddressCannotBeProbed(t *testing.T) {
 			t.Errorf("%s: %+v", address, samples[i])
 		}
 	}
-	if last := samples[len(refused)]; last.Address != "10.73.0.3" || last.Status != "reply" || *last.LatencyMS != 7 {
+	if last := samples[len(refused)]; last.Address != "10.73.0.3" || last.Status != "reply" || last.LatencyMS == nil {
 		t.Errorf("reachable node: %+v", last)
 	}
-	if len(probed) != 1 || probed[0] != "10.73.0.3" {
-		t.Fatalf("probed %v, want only 10.73.0.3", probed)
+	if !reflect.DeepEqual(nodes.targets, []string{"10.73.0.3"}) {
+		t.Fatalf("probed %v, want only 10.73.0.3", nodes.targets)
+	}
+}
+
+// A silent node must not hold up other commands: the request loop is serial, so
+// waiting for an echo inside a request made disconnect wait with it.
+func TestSilentNodesNeverDelayOtherCommands(t *testing.T) {
+	s := startedSampleService(t)
+	s.openProbe = newFakeNodes(noNodeAnswers).open
+	var addresses []string
+	for i := 3; i < 203; i++ {
+		addresses = append(addresses, fmt.Sprintf("10.73.0.%d", i))
+	}
+	started := time.Now()
+	if r := sampleRequest(s, addresses...); r.Error != nil || r.Result.(SampleRound).Complete {
+		t.Fatalf("%+v", r)
+	}
+	if r := request(s, "disconnect", ""); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if elapsed := time.Since(started); elapsed > sampleWait/2 {
+		t.Fatalf("disconnect waited %s for silent nodes", elapsed)
+	}
+	if r := request(s, "samples", ""); r.Error == nil || r.Error.Code != "not_connected" {
+		t.Fatalf("a closed connection still reports samples: %+v", r)
+	}
+}
+
+func TestSampleReportsLossAndIgnoresForgedReplies(t *testing.T) {
+	s := startedSampleService(t)
+	s.openProbe = newFakeNodes(func(target string, echo *icmp.Echo) []echoPacket {
+		switch target {
+		case "10.73.0.3":
+			wrong := append([]byte(nil), echo.Data...)
+			wrong[0]++
+			return []echoPacket{
+				echoReply(target, &icmp.Echo{Seq: echo.Seq, Data: wrong}),       // Another program's echo.
+				echoReply("10.73.0.99", echo),                                   // Right payload, wrong node.
+				echoReply(target, &icmp.Echo{Seq: echo.Seq, Data: []byte("x")}), // Truncated.
+			}
+		case "10.73.0.4":
+			return []echoPacket{echoReply(target, &icmp.Echo{ID: 999, Seq: echo.Seq, Data: echo.Data})} // Darwin rewrites the ID.
+		}
+		return nil
+	}).open
+	sampleRequest(s, "10.73.0.3", "10.73.0.4", "10.73.0.5")
+	round := finishedRound(t, s)
+	for i, want := range []string{"timeout", "reply", "timeout"} {
+		if got := round.Samples[i]; got.Status != want || (got.LatencyMS != nil) != (want == "reply") {
+			t.Errorf("%s: %+v, want %s", got.Address, got, want)
+		}
+	}
+	if round.ObservedAt.IsZero() {
+		t.Error("no observation time")
+	}
+}
+
+// Real sockets: one burst through loopback, which stands in for the utun holding
+// this device's Nebula address.
+func TestUnprivilegedICMPLoopback(t *testing.T) {
+	if os.Getenv("NEBULA_GUI_ICMP_TEST") != "1" {
+		t.Skip("explicitly enable ordinary-user loopback probe")
+	}
+	for _, address := range []string{"127.0.0.1", "::1"} {
+		local := netip.MustParseAddr(address)
+		conn, err := overlayProbeSocket(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 1000
+		if local.Is6() {
+			// One host answers at most net.inet6.icmp6.errppslimit/2 ICMPv6 messages a
+			// second; here it plays every node, while a real node answers one echo.
+			count = 200
+		}
+		r := &sampleRound{nonce: [sampleNonceSize]byte{1, 2, 3}, conns: []net.PacketConn{conn}, sent: make([]time.Time, count), waiting: count}
+		for range count {
+			r.targets = append(r.targets, local)
+			r.samples = append(r.samples, LatencySample{Status: "waiting"})
+		}
+		r.readers.Add(1)
+		go r.receive(conn)
+		started := time.Now()
+		for i := range count {
+			if err = r.send(conn, i); err != nil {
+				t.Fatalf("%s: echo %d: %v", address, i, err)
+			}
+		}
+		burst := time.Since(started)
+		r.mu.Lock()
+		r.deadline = time.Now().Add(sampleWait)
+		r.releaseReaders()
+		r.mu.Unlock()
+		for !r.snapshot().Complete {
+			time.Sleep(time.Millisecond)
+		}
+		lost := 0
+		for _, sample := range r.snapshot().Samples {
+			if sample.Status != "reply" {
+				lost++
+			}
+		}
+		t.Logf("%s: %d echoes sent in %s, %d lost", address, count, burst, lost)
+		if lost > 0 {
+			t.Errorf("%s: lost %d of %d local echoes", address, lost, count)
+		}
+		r.close()
 	}
 }
 
@@ -125,78 +299,5 @@ func TestDecodeRequestBoundsAddresses(t *testing.T) {
 	long := `{"version":1,"id":"x","method":"sample","addresses":["` + fmt.Sprintf("%065d", 0) + `"]}`
 	if _, err := DecodeRequest([]byte(long)); err == nil {
 		t.Fatal("accepted an over-long address")
-	}
-}
-
-func TestSampleReturnsPerAddressResultsInOrderWithBoundedConcurrency(t *testing.T) {
-	s := startedSampleService(t)
-	var mu sync.Mutex
-	active, peak := 0, 0
-	s.sampleOne = func(_ context.Context, target string, local netip.Addr) LatencySample {
-		mu.Lock()
-		active++
-		if active > peak {
-			peak = active
-		}
-		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		mu.Lock()
-		active--
-		mu.Unlock()
-		if local != netip.MustParseAddr("10.73.0.2") {
-			return LatencySample{Status: "unavailable"}
-		}
-		if target == "10.73.0.4" {
-			return LatencySample{Status: "timeout"}
-		}
-		ms := 12.5
-		return LatencySample{Status: "reply", LatencyMS: &ms}
-	}
-	addresses := []string{"10.73.0.4", "10.73.0.3", "10.73.0.3"} // duplicate collapses
-	for i := 5; i < 25; i++ {
-		addresses = append(addresses, fmt.Sprintf("10.73.0.%d", i))
-	}
-	r := sampleRequest(s, addresses...)
-	if r.Error != nil {
-		t.Fatal(r.Error)
-	}
-	round := r.Result.(SampleRound)
-	if len(round.Samples) != 22 || round.ObservedAt.IsZero() {
-		t.Fatalf("samples = %d", len(round.Samples))
-	}
-	if round.Samples[0].Address != "10.73.0.4" || round.Samples[0].Status != "timeout" || round.Samples[0].LatencyMS != nil {
-		t.Fatalf("first = %+v", round.Samples[0])
-	}
-	if round.Samples[1].Address != "10.73.0.3" || round.Samples[1].Status != "reply" || *round.Samples[1].LatencyMS != 12.5 {
-		t.Fatalf("second = %+v", round.Samples[1])
-	}
-	if peak > sampleConcurrency || peak < 2 {
-		t.Fatalf("peak concurrency %d, limit %d", peak, sampleConcurrency)
-	}
-}
-
-func TestSampleRoundLimitMarksRemainingUnmeasured(t *testing.T) {
-	s := startedSampleService(t)
-	s.sampleOne = func(ctx context.Context, _ string, _ netip.Addr) LatencySample {
-		<-ctx.Done() // Every target hangs until the round limit.
-		return LatencySample{Status: "timeout"}
-	}
-	addresses := []string{}
-	for i := 3; i < 3+sampleConcurrency+4; i++ {
-		addresses = append(addresses, fmt.Sprintf("10.73.0.%d", i))
-	}
-	started := time.Now()
-	r := sampleRequest(s, addresses...)
-	if elapsed := time.Since(started); elapsed > sampleRoundLimit+time.Second {
-		t.Fatalf("round took %s", elapsed)
-	}
-	unmeasured := 0
-	for _, sample := range r.Result.(SampleRound).Samples {
-		if sample.Status == "unmeasured" {
-			unmeasured++
-		}
-	}
-	if unmeasured != 4 {
-		t.Fatalf("unmeasured = %d, want the 4 targets that never got a slot", unmeasured)
 	}
 }

@@ -63,9 +63,7 @@ struct ConnectionStatusLabel: View {
 
 /// "已连接 12 分钟" style duration since the tunnel started; nil when unknown.
 func connectedDuration(since startedAt: String?, now: Date) -> String? {
-    guard let startedAt else { return nil }
-    let fractional = ISO8601DateFormatter(); fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let start = fractional.date(from: startedAt) ?? ISO8601DateFormatter().date(from: startedAt) else { return nil }
+    guard let startedAt, let start = Timestamp.date(startedAt) else { return nil }
     let minutes = max(0, Int(now.timeIntervalSince(start) / 60))
     if minutes < 1 { return "刚刚连接" }
     if minutes < 60 { return "已连接 \(minutes) 分钟" }

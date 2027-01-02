@@ -8,6 +8,7 @@ struct MainView: View {
     @State private var page: WorkspacePage
     @State private var visited: Set<WorkspacePage>
     @State private var dropTargeted = false
+    @State private var windowVisible = false
     init(model: AppModel, page: WorkspacePage = .overview) {
         self.model = model; _page = State(initialValue: page); _visited = State(initialValue: [page])
     }
@@ -59,18 +60,23 @@ struct MainView: View {
         .sheet(item: $model.renameTarget) { profile in RenameNetworkView(model: model, profile: profile) }
         .sheet(isPresented: $model.showAuthorizationReview) { AuthorizationReviewView(model: model) }
         .tint(Palette.accent)
-        .onChange(of: page) { item in visited.insert(item); model.showLogs(item == .logs); model.showNodes(item == .nodes) }
-        .onDisappear { model.showLogs(false); model.showNodes(false) }
+        .background(WindowVisibility { windowVisible = $0; showLive(page) })
+        .onChange(of: page) { item in visited.insert(item); showLive(item) }
+        .onDisappear { windowVisible = false; showLive(page) }
         .onChange(of: model.requestedPage) { requested in
             if let requested { page = requested; model.requestedPage = nil }
         }
         .onAppear {
             if CommandLine.arguments.contains("--show-details") { page = .configuration }
             if let requested = model.requestedPage { page = requested; model.requestedPage = nil }
-            visited.insert(page); model.showLogs(page == .logs); model.showNodes(page == .nodes)
+            visited.insert(page); showLive(page)
             model.showDetails = true
             snapshotIfRequested()
         }
+    }
+    /// Logs and latency are fetched only while someone can see them.
+    private func showLive(_ item: WorkspacePage) {
+        model.showLogs(windowVisible && item == .logs); model.showNodes(windowVisible && item == .nodes)
     }
     private func pageContent(_ item: WorkspacePage) -> some View {
         ScrollView {
@@ -223,6 +229,31 @@ struct MainView: View {
                   let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             if let data = bitmap.representation(using: .png, properties: [:]) { try? data.write(to: url) }
+        }
+    }
+}
+
+/// Reports whether any part of the window can be seen: false when it is covered,
+/// minimized, on another Space or closed.
+struct WindowVisibility: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Probe { let view = Probe(); view.changed = changed; return view }
+    func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
+    final class Probe: NSView {
+        var changed: (Bool) -> Void = { _ in }
+        private var reported: Bool?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(report), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            }
+            // Not during the view update that attached this view.
+            DispatchQueue.main.async { [weak self] in self?.report() }
+        }
+        @objc private func report() {
+            let visible = window?.occlusionState.contains(.visible) == true
+            if visible != reported { reported = visible; changed(visible) }
         }
     }
 }

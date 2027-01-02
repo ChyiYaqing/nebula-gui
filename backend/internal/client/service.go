@@ -1,10 +1,9 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"sort"
@@ -21,21 +20,36 @@ type Service struct {
 	events      []Event
 	startedAt   *time.Time
 	otherNebula func() bool
-	// lastSample and sampleOne back the periodic latency monitor (sample.go).
+	// The latency monitor's open round (sample.go).
+	round      *sampleRound
 	lastSample time.Time
-	sampleOne  func(context.Context, string, netip.Addr) LatencySample
+	openProbe  func(local netip.Addr) (net.PacketConn, error)
 }
 
 func NewService(s *Store, e Engine) *Service {
 	return &Service{store: s, engine: e, events: []Event{}, otherNebula: otherNebulaRunning}
 }
-func (s *Service) Close() error { err := stopEngine(s.engine); s.active = ""; return err }
+func (s *Service) Close() error {
+	s.stopSample()
+	err := stopEngine(s.engine)
+	s.active = ""
+	return err
+}
 func stopEngine(e Engine) error {
 	if checked, ok := e.(interface{ StopChecked() error }); ok {
 		return checked.StopChecked()
 	}
 	e.Stop()
 	return nil
+}
+
+// snapshotEngine reads liveness and peers together where the engine can: the helper
+// answers both in one reply, so asking twice doubled the cost of every status poll.
+func snapshotEngine(e Engine) (bool, []Peer) {
+	if source, ok := e.(interface{ Snapshot() (bool, []Peer) }); ok {
+		return source.Snapshot()
+	}
+	return e.Alive(), e.Peers()
 }
 func (s *Service) prune() {
 	if err := s.store.Prune(s.active); err != nil {
@@ -52,8 +66,9 @@ func (s *Service) event(code string) {
 }
 func (s *Service) status() Status {
 	state := "disconnected"
+	alive, peers := snapshotEngine(s.engine)
 	if s.active != "" {
-		if s.engine.Alive() {
+		if alive {
 			state = "started"
 		} else {
 			if err := stopEngine(s.engine); err != nil {
@@ -62,6 +77,7 @@ func (s *Service) status() Status {
 					s.event("cleanup_incomplete")
 				}
 			} else {
+				s.stopSample()
 				s.active = ""
 				s.startedAt = nil
 				s.failure = &Problem{Code: "backend_stopped", Message: "连接后台已停止，请重新连接。"}
@@ -72,17 +88,21 @@ func (s *Service) status() Status {
 	if s.failure != nil {
 		state = "failed"
 	}
-	return Status{State: state, ProfileID: s.active, Error: s.failure, Peers: sortedPeers(uniquePeers(s.engine.Peers())), StartedAt: s.startedAt, ObservedAt: time.Now().UTC()}
+	return Status{State: state, ProfileID: s.active, Error: s.failure, Peers: sortedPeers(uniquePeers(peers)), StartedAt: s.startedAt, ObservedAt: time.Now().UTC()}
 }
 
 // uniquePeers drops repeated records: the kernel lists a host once per overlay
 // address, each time with all of its addresses (#119). Established and pending
 // records of one host stay separate. Done here so an installed helper needs no upgrade.
 func uniquePeers(peers []Peer) []Peer {
-	seen := map[string]bool{}
+	type record struct {
+		pending         bool
+		name, addresses string
+	}
+	seen := make(map[record]bool, len(peers))
 	unique := make([]Peer, 0, len(peers))
 	for _, p := range peers {
-		key := fmt.Sprintf("%t %q %q", p.Pending, p.Name, p.Addresses)
+		key := record{p.Pending, p.Name, strings.Join(p.Addresses, ",")}
 		if !seen[key] {
 			seen[key] = true
 			unique = append(unique, p)
@@ -127,7 +147,10 @@ func (s *Service) Handle(r Request) Response {
 		} else {
 			res.Error = &Problem{Code: "storage_error", Message: "无法访问受管数据，请检查目录权限或重新启动应用。"}
 		}
-		s.event(res.Error.Code)
+		// A background latency round is not a connection event the user should read about.
+		if r.Method != "sample" && r.Method != "samples" {
+			s.event(res.Error.Code)
+		}
 	} else {
 		res.Result = result
 	}
@@ -260,6 +283,7 @@ func (s *Service) invoke(r Request) (any, error) {
 		s.event("tunnel_started")
 		return s.status(), nil
 	case "disconnect":
+		s.stopSample()
 		if err := stopEngine(s.engine); err != nil {
 			s.failure = &Problem{Code: "cleanup_incomplete", Message: "无法确认隧道已清理，请保留当前配置并检查后台状态。"}
 			return nil, s.failure
@@ -271,7 +295,9 @@ func (s *Service) invoke(r Request) (any, error) {
 		s.prune()
 		return s.status(), nil
 	case "sample":
-		return s.sample(r.Addresses)
+		return s.startSample(r.Addresses)
+	case "samples":
+		return s.currentSample()
 	case "recover":
 		worker, ok := s.engine.(interface{ RecoverChecked() error })
 		if !ok {
@@ -280,6 +306,7 @@ func (s *Service) invoke(r Request) (any, error) {
 		if err := worker.RecoverChecked(); err != nil {
 			return nil, err
 		}
+		s.stopSample()
 		s.active = ""
 		s.startedAt = nil
 		s.failure = nil
@@ -327,7 +354,7 @@ func DecodeRequest(b []byte) (Request, error) {
 			return r, problem("invalid_request", "请求包含未知字段。", "")
 		}
 	}
-	if json.Unmarshal(b, &r) != nil || len(r.ID) > 80 || len(r.Path) > 4096 || len(r.Name) > 160 || len(r.Files) > 3 || len(r.Addresses) > 256 {
+	if json.Unmarshal(b, &r) != nil || len(r.ID) > 80 || len(r.Path) > 4096 || len(r.Name) > 160 || len(r.Files) > 3 || len(r.Addresses) > maxSampleTargets {
 		return r, problem("invalid_request", "请求字段无效或过长。", "")
 	}
 	for _, a := range r.Addresses {

@@ -20,11 +20,11 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func fixtureAt(t *testing.T, dir string, expires time.Time) string {
+func fixtureAt(t testing.TB, dir string, expires time.Time) string {
 	t.Helper()
 	return fixtureNetworks(t, dir, expires, "10.73.0.2/24")
 }
-func fixtureNetworks(t *testing.T, dir string, expires time.Time, networks ...string) string {
+func fixtureNetworks(t testing.TB, dir string, expires time.Time, networks ...string) string {
 	t.Helper()
 	now := time.Now()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -82,7 +82,7 @@ firewall:
 	}
 	return path
 }
-func fixture(t *testing.T) string { return fixtureAt(t, t.TempDir(), time.Now().Add(24*time.Hour)) }
+func fixture(t testing.TB) string { return fixtureAt(t, t.TempDir(), time.Now().Add(24*time.Hour)) }
 func openStore(t *testing.T) *Store {
 	t.Helper()
 	s, e := NewStore(filepath.Join(t.TempDir(), "store"))

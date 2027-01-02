@@ -24,9 +24,7 @@ public struct NetworkProfile: Codable, Sendable, Identifiable, Equatable {
     public var damaged: BackendProblem?
     public var expiration: Date? {
         guard damaged == nil else { return nil } // Unknown, not expired.
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
+        return Timestamp.date(expiresAt)
     }
     public var daysRemaining: Int? { expiration.map { Int(floor($0.timeIntervalSinceNow / 86400)) } }
 }

@@ -55,7 +55,7 @@ func serve(root string, newService func(*client.Store) *client.Service, in io.Re
 		}
 	}()
 	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 4096), 32768)
+	scanner.Buffer(make([]byte, 4096), client.MaxRequestSize)
 	out := json.NewEncoder(w)
 	for scanner.Scan() {
 		request, e := client.DecodeRequest(scanner.Bytes())

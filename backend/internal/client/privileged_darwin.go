@@ -299,22 +299,19 @@ func (e *PrivilegedEngine) StopChecked() error {
 	}
 	return e.warning
 }
-func (e *PrivilegedEngine) Alive() bool {
+func (e *PrivilegedEngine) Alive() bool   { alive, _ := e.Snapshot(); return alive }
+func (e *PrivilegedEngine) Peers() []Peer { _, peers := e.Snapshot(); return peers }
+
+// Snapshot asks the helper once for liveness and the hostmap.
+func (e *PrivilegedEngine) Snapshot() (bool, []Peer) {
 	if e.conn == nil {
-		return false
-	}
-	r, err := e.exchange("status", "")
-	return err == nil && r.Started
-}
-func (e *PrivilegedEngine) Peers() []Peer {
-	if e.conn == nil {
-		return []Peer{}
+		return false, []Peer{}
 	}
 	r, err := e.exchange("status", "")
 	if err != nil {
-		return []Peer{}
+		return false, []Peer{}
 	}
-	return r.Peers
+	return r.Started, r.Peers
 }
 func readHelperFrame(reader *bufio.Reader) ([]byte, error) {
 	var frame []byte

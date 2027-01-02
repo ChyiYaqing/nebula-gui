@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -211,5 +212,27 @@ func TestStatusPeerOrderIsStableAcrossPolls(t *testing.T) {
 	want := `[{"name":"a","addresses":["192.0.2.10"],"pending":false},{"name":"b","addresses":["192.0.2.20"],"pending":false},{"name":"p","addresses":["192.0.2.5"],"pending":true}]`
 	if string(first) != want {
 		t.Fatalf("order = %s", first)
+	}
+}
+
+func TestLogRingKeepsTheNewestEntriesInOrder(t *testing.T) {
+	var ring logRing
+	if got := ring.since(0); got == nil || len(got) != 0 {
+		t.Fatalf("empty ring: %v", got)
+	}
+	const total = logRingCapacity*2 + 7
+	for i := 1; i <= total; i++ {
+		ring.add(LogEntry{Level: "info", Message: fmt.Sprint(i)})
+	}
+	for after, first := range map[uint64]int{0: total - logRingCapacity + 1, total - 3: total - 2, total: total + 1, total + 50: total + 1} {
+		got := ring.since(after)
+		if len(got) != total-first+1 {
+			t.Fatalf("since(%d) returned %d entries", after, len(got))
+		}
+		for i, e := range got {
+			if e.Seq != uint64(first+i) || e.Message != fmt.Sprint(first+i) {
+				t.Fatalf("since(%d)[%d] = %d %q", after, i, e.Seq, e.Message)
+			}
+		}
 	}
 }

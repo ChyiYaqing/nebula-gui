@@ -12,6 +12,16 @@ import NebulaClient
 }
 extension BackendClient: AppBackend {}
 
+/// Latency of the current connection, sampled only while it is on screen (#44). Separate
+/// from `AppModel` because it changes every round: only views that show it observe it.
+@MainActor final class LatencyMonitor: ObservableObject {
+    @Published private(set) var history = LatencyHistory()
+    /// Addresses whose detailed latency chart is open on the nodes page.
+    @Published var expanded: Set<String> = []
+    func record(_ round: LatencyRound, session: String) { history.record(round, session: session) }
+    func reset() { history.reset(); expanded = [] }
+}
+
 @MainActor final class AppModel: ObservableObject {
     @Published var authorization = AuthorizationState.missing
     @Published var showAuthorizationReview = false
@@ -20,10 +30,7 @@ extension BackendClient: AppBackend {}
     /// Kernel logs are fetched only while the logs page is open.
     @Published var kernelLogs: KernelLogPage?
     var logsVisible = false
-    /// Latency history of the current connection, sampled only while the nodes page is open (#44).
-    @Published var latency = LatencyHistory()
-    /// Addresses whose detailed latency chart is open on the nodes page.
-    @Published var latencyExpanded: Set<String> = []
+    let latency = LatencyMonitor()
     var nodesVisible = false
     /// The menu bar panel shows the same latency history (#65).
     var menuVisible = false
@@ -226,7 +233,7 @@ extension BackendClient: AppBackend {}
             guard generation == recovery.generation, !shuttingDown else { return }
             // Publish only real changes: every assignment re-renders the whole window.
             if !snapshot.sameObservation(as: status) { status = snapshot }
-            if latency.session != nil && latency.session != latencySession { latency.reset(); latencyExpanded = [] }
+            if let session = latency.history.session, session != latencySession { latency.reset() }
             let currentAuthorization = try await client.send(BackendRequest(method: "authorization"), as: AuthorizationState.self)
             guard generation == recovery.generation, !shuttingDown else { return }
             if currentAuthorization != authorization { authorization = currentAuthorization }
@@ -260,6 +267,7 @@ extension BackendClient: AppBackend {}
     }
     /// While the logs page is open, kernel logs are fetched at once and then every second.
     func showLogs(_ visible: Bool) {
+        guard logsVisible != visible else { return }
         logsVisible = visible
         startLogPolling()
     }
@@ -274,6 +282,7 @@ extension BackendClient: AppBackend {}
     /// Identifies one connection: a reconnect or network switch starts a new history.
     var latencySession: String? { status.isStarted ? "\(status.profileID ?? "")|\(status.startedAt ?? "")" : nil }
     func showNodes(_ visible: Bool) {
+        guard nodesVisible != visible else { return }
         nodesVisible = visible
         startSampling()
     }
@@ -298,8 +307,16 @@ extension BackendClient: AppBackend {}
         let targets = LatencyTargets.of(status.peers)
         guard !targets.isEmpty else { return }
         sampling = true; defer { sampling = false }
-        guard let round = try? await client.send(BackendRequest(method: "sample", addresses: targets), as: LatencyRound.self),
-              latencySession == session, !shuttingDown else { return } // A changed session never receives old results.
+        // The backend sends every echo and answers at once, so a silent node never holds up
+        // the serial request queue; the results are collected as they arrive.
+        guard var round = try? await client.send(BackendRequest(method: "sample", addresses: targets), as: LatencyRound.self) else { return }
+        var pause = 0.05
+        while !round.complete {
+            guard (try? await wait(pause)) != nil, latencySession == session, !shuttingDown, !sleeping,
+                  let next = try? await client.send(BackendRequest(method: "samples"), as: LatencyRound.self) else { return }
+            round = next; pause *= 2
+        }
+        guard latencySession == session, !shuttingDown else { return } // A changed session never receives old results.
         latency.record(round, session: session)
     }
     /// A failed log read keeps the previous page; it must not mark the connection as failed.
